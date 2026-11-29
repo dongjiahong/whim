@@ -1233,8 +1233,8 @@ struct ActivityHeatmapView: View {
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 3, style: .continuous)
                                         .stroke(
-                                            isSelected ? FlomoPalette.tagText(scheme) : (isToday ? FlomoPalette.textSecondary(scheme) : .clear),
-                                            lineWidth: isSelected ? 1.5 : 1
+                                            isSelected ? FlomoPalette.tagText(scheme) : (isToday ? FlomoPalette.accent(scheme) : .clear),
+                                            lineWidth: isSelected ? 1.5 : 1.2
                                         )
                                 )
                                 .onTapGesture { onSelectDay(key) }
@@ -1326,7 +1326,7 @@ struct FlomoComposerView: View {
                         return true
                     }
                 )
-                .frame(height: editingNote != nil ? 340 : ((!attachments.isEmpty || markdown.count > 160) ? 300 : (isFocused || !markdown.isEmpty ? 180 : 72)))
+                .frame(height: editingNote != nil ? 320 : ((!attachments.isEmpty || markdown.count > 160) ? 260 : (isFocused || !markdown.isEmpty ? 156 : 112)))
             }
 
             if !tagSuggestions.isEmpty {
@@ -1355,13 +1355,29 @@ struct FlomoComposerView: View {
                 }
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 toolbarIcon("number", help: "插入标签 (#)") {
                     editor.insertSnippet(markdown.isEmpty || markdown.hasSuffix(" ") || markdown.hasSuffix("\n") ? "#" : " #")
                     editor.focus()
                 }
                 toolbarIcon("photo", help: "从本地选择图片插入光标处（剪贴板图片直接 ⌘V）") {
                     editor.pickImageFromFinder()
+                }
+                Rectangle()
+                    .fill(FlomoPalette.border(scheme))
+                    .frame(width: 1, height: 14)
+                    .padding(.horizontal, 2)
+                toolbarIcon("list.bullet", help: "无序列表") {
+                    editor.insertSnippet(markdown.isEmpty || markdown.hasSuffix("\n") ? "- " : "\n- ")
+                    editor.focus()
+                }
+                toolbarIcon("list.number", help: "有序列表") {
+                    editor.insertSnippet(markdown.isEmpty || markdown.hasSuffix("\n") ? "1. " : "\n1. ")
+                    editor.focus()
+                }
+                toolbarIcon("checklist", help: "待办清单") {
+                    editor.insertSnippet(markdown.isEmpty || markdown.hasSuffix("\n") ? "- [ ] " : "\n- [ ] ")
+                    editor.focus()
                 }
 
                 Spacer()
@@ -1382,26 +1398,26 @@ struct FlomoComposerView: View {
                     Image(systemName: "paperplane.fill")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(.white.opacity(canSubmit ? 1.0 : 0.45))
-                        .frame(width: 40, height: 27)
+                        .frame(width: 42, height: 28)
                         .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(FlomoPalette.accent(scheme).opacity(canSubmit ? 1.0 : 0.45))
                         )
-                        .whimClickable(cornerRadius: 6, hoverFill: false)
+                        .whimClickable(cornerRadius: 7, hoverFill: false)
                 }
-                .buttonStyle(WhimTactileButtonStyle(cornerRadius: 6))
+                .buttonStyle(WhimTactileButtonStyle(cornerRadius: 7))
                 .disabled(!canSubmit)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
         .padding(.bottom, 10)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(FlomoPalette.composer(scheme))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(
                     isFocused || editingNote != nil ? FlomoPalette.accent(scheme) : FlomoPalette.border(scheme),
                     lineWidth: isFocused || editingNote != nil ? 1.2 : 1
@@ -2076,15 +2092,15 @@ struct MainContentView: View {
     }
 
     private var syncStatusDotColor: Color {
-        if vm.isSyncing || vm.isCheckingSyncHealth { return Color(hex: 0xF59E0B) }
-        if vm.syncHealth.connected { return Color(hex: 0x34D399) }
-        if vm.syncHealth.state == "wrong_code" { return Color(hex: 0xF59E0B) }
+        if vm.isSyncing || vm.isCheckingSyncHealth { return FlomoPalette.warning(scheme) }
+        if vm.syncHealth.connected { return FlomoPalette.success(scheme) }
+        if vm.syncHealth.state == "wrong_code" { return FlomoPalette.warning(scheme) }
         return FlomoPalette.textMuted(scheme)
     }
 
     private var syncStatusTextColor: Color {
-        if vm.syncHealth.connected { return Color(hex: 0x34D399) }
-        if vm.syncHealth.state == "wrong_code" { return Color(hex: 0xF59E0B) }
+        if vm.syncHealth.connected { return FlomoPalette.success(scheme) }
+        if vm.syncHealth.state == "wrong_code" { return FlomoPalette.warning(scheme) }
         return FlomoPalette.textMuted(scheme)
     }
 
@@ -2226,16 +2242,16 @@ private struct SidebarNavButton: View {
                         .foregroundColor(active ? .white.opacity(0.85) : FlomoPalette.textMuted(scheme))
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(active ? FlomoPalette.accent(scheme) : (isHovered ? FlomoPalette.hoverFill(scheme) : .clear))
             )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(WhimTactileButtonStyle(cornerRadius: 8, pressScale: 0.99))
+        .buttonStyle(WhimTactileButtonStyle(cornerRadius: 10, pressScale: 0.99))
         .onHover { hovering in
             isHovered = hovering
             if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
@@ -2378,7 +2394,7 @@ private struct AsyncCardImage: View {
     init(path: String, onTap: @escaping (String) -> Void) {
         self.path = path
         self.onTap = onTap
-        self.displaySize = ThumbnailCache.shared.fittedDisplaySize(forPath: path, maxWidth: 460, maxHeight: 280)
+        self.displaySize = ThumbnailCache.shared.fittedDisplaySize(forPath: path, maxWidth: 360, maxHeight: 220)
         _image = State(initialValue: ThumbnailCache.shared.cachedImage(forPath: path))
     }
 
@@ -2394,6 +2410,7 @@ private struct AsyncCardImage: View {
                             .stroke(FlomoPalette.border(scheme), lineWidth: 0.8)
                     )
                     .padding(.vertical, 3)
+                    .whimClickable(cornerRadius: 8, hoverFill: false)
                     .onTapGesture { onTap(path) }
             } else {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -2584,7 +2601,7 @@ private struct FlomoNoteCard: View {
     @State private var inlineReplies: [WhimNote] = []
     @State private var loadingReplies: Bool = false
 
-    private static let maxCollapsedHeight: CGFloat = 340
+    private static let maxCollapsedHeight: CGFloat = 190
 
     private static let cardTimeFmt: DateFormatter = {
         let f = DateFormatter()
@@ -2627,10 +2644,10 @@ private struct FlomoNoteCard: View {
                 return needsCollapse ? "收起" : "收起追记"
             }
             if needsCollapse && hasReplies {
-                return "展开全文 · 含 \(replyCount) 条追记"
+                return "展开 · 含 \(replyCount) 条追记"
             }
             if needsCollapse {
-                return "展开全文"
+                return "展开"
             }
             return "展开 \(replyCount) 条追记"
         }()
@@ -2655,6 +2672,7 @@ private struct FlomoNoteCard: View {
                         pinned: note.pinned,
                         archived: note.archived,
                         content: note.content,
+                        onOpenThread: onOpenThread,
                         onEdit: onEdit,
                         onPin: onPin,
                         onArchive: onArchive,
@@ -2695,12 +2713,17 @@ private struct FlomoNoteCard: View {
             .overlay(alignment: .bottom) {
                 if isCollapsed {
                     LinearGradient(
-                        colors: [FlomoPalette.card(scheme).opacity(0), FlomoPalette.card(scheme)],
+                        colors: [FlomoPalette.card(scheme).opacity(0), FlomoPalette.card(scheme).opacity(0.85), FlomoPalette.card(scheme)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: 52)
-                    .allowsHitTesting(false)
+                    .frame(height: 54)
+                    .whimClickable(cornerRadius: 6, hoverFill: false)
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            expanded = true
+                        }
+                    }
                 }
             }
 
@@ -2786,16 +2809,30 @@ private struct FlomoNoteCard: View {
                 .transition(.opacity)
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 if canExpand {
-                    Button(expandTitle) {
-                        expanded.toggle()
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            expanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(expandTitle)
+                                .font(.system(size: 12.5, weight: .medium))
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Spacer()
+                        }
+                        .foregroundColor(FlomoPalette.tagText(scheme))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .whimClickable(cornerRadius: 6, hoverFill: true)
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundColor(FlomoPalette.tagText(scheme))
+                    .buttonStyle(WhimTactileButtonStyle(cornerRadius: 6, pressScale: 0.995))
+                } else {
+                    Spacer()
                 }
-                Spacer()
                 if !isTrashMode, let onOpenThread {
                     Button(action: onOpenThread) {
                         HStack(spacing: 4) {
@@ -2805,8 +2842,8 @@ private struct FlomoNoteCard: View {
                                 .font(.system(size: 11.5, weight: replyCount > 0 ? .medium : .regular))
                         }
                         .foregroundColor(replyCount > 0 ? FlomoPalette.accent(scheme) : FlomoPalette.textMuted(scheme))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
                         .background(
                             Capsule().fill(replyCount > 0 ? FlomoPalette.accentSoft(scheme) : Color.clear)
                         )
@@ -2829,14 +2866,15 @@ private struct FlomoNoteCard: View {
                 loadInlineRepliesIfNeeded()
             }
         }
-        .padding(16)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 15)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(FlomoPalette.card(scheme))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(FlomoPalette.border(scheme), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(FlomoPalette.border(scheme), lineWidth: 0.6)
         )
         .onTapGesture(count: 2) {
             if !isTrashMode { onEdit() }
@@ -3229,24 +3267,40 @@ private struct FlomoCardDeckView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 22)
 
-                HStack(spacing: 14) {
-                    WhimSecondaryButton(title: "上一张", icon: "chevron.left", compact: true) {
-                        goPrev()
+                HStack(spacing: 28) {
+                    Button { goPrev() } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(currentIndex > 0 ? FlomoPalette.textPrimary(scheme) : FlomoPalette.textMuted(scheme))
+                            .frame(width: 38, height: 38)
+                            .background(Circle().fill(FlomoPalette.card(scheme)))
+                            .overlay(Circle().stroke(FlomoPalette.border(scheme), lineWidth: 0.8))
+                            .whimClickable(cornerRadius: 19, hoverFill: currentIndex > 0)
                     }
+                    .buttonStyle(WhimTactileButtonStyle(cornerRadius: 19))
                     .disabled(currentIndex == 0)
+                    .help("上一张 (←)")
 
-                    Text("\(currentIndex + 1) / \(notes.count)")
-                        .font(.system(size: 12.5, weight: .medium).monospacedDigit())
-                        .foregroundColor(FlomoPalette.textSecondary(scheme))
-                        .frame(minWidth: 56)
-
-                    WhimPrimaryButton(title: currentIndex + 1 >= notes.count ? "完成" : "下一张", icon: "chevron.right", compact: true) {
-                        swipeOut(direction: -1)
+                    VStack(spacing: 2) {
+                        Text("\(currentIndex + 1)/\(notes.count) 条笔记")
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
+                            .foregroundColor(FlomoPalette.textSecondary(scheme))
+                        Text("← / → / 空格切卡")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(FlomoPalette.textMuted(scheme))
                     }
+                    .frame(minWidth: 110)
 
-                    Text("左右拖拽或按 ← / → / 空格切卡")
-                        .font(.system(size: 11))
-                        .foregroundColor(FlomoPalette.textMuted(scheme))
+                    Button { swipeOut(direction: -1) } label: {
+                        Image(systemName: currentIndex + 1 >= notes.count ? "checkmark" : "chevron.right")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Circle().fill(FlomoPalette.accent(scheme)))
+                            .whimClickable(cornerRadius: 19, hoverFill: false)
+                    }
+                    .buttonStyle(WhimTactileButtonStyle(cornerRadius: 19))
+                    .help(currentIndex + 1 >= notes.count ? "完成回顾" : "下一张 (→ / 空格)")
                 }
             }
         }

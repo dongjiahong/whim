@@ -21,6 +21,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -35,6 +36,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -48,6 +50,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -72,6 +75,7 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -823,7 +827,12 @@ private fun FlomoMobileApp(
                         activeTab = MobileTab.Trash
                         scope.launch { drawerState.close() }
                     }
-                    DrawerNavRow(Icons.Rounded.Settings, "设置 · ${if (pairedPeers.isNotEmpty()) "已配对 ${pairedPeers.size} 台" else "未配对"} · v${GitHubUpdater.CURRENT_VERSION}", false) {
+                    DrawerNavRow(
+                        icon = Icons.Rounded.Settings,
+                        title = "设置",
+                        active = false,
+                        trailingText = if (pairedPeers.isNotEmpty()) "已配对 ${pairedPeers.size} 台" else "v${GitHubUpdater.CURRENT_VERSION}"
+                    ) {
                         settingsFocusSection = SettingsFocusSection.ALL
                         showSettingsScreen = true
                         scope.launch { drawerState.close() }
@@ -918,14 +927,14 @@ private fun FlomoMobileApp(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         val syncDotColor = when {
-                            isSyncingNow -> Color(0xFFF59E0B)
-                            syncHealth.connected -> Color(0xFF34D399)
-                            syncHealth.state == "wrong_code" -> Color(0xFFF59E0B)
+                            isSyncingNow -> c.warning
+                            syncHealth.connected -> c.success
+                            syncHealth.state == "wrong_code" -> c.warning
                             else -> c.textMuted
                         }
                         val syncTextColor = when {
-                            syncHealth.connected -> Color(0xFF34D399)
-                            syncHealth.state == "wrong_code" -> Color(0xFFF59E0B)
+                            syncHealth.connected -> c.success
+                            syncHealth.state == "wrong_code" -> c.warning
                             else -> c.textSecondary
                         }
                         val syncStatusText = when {
@@ -938,10 +947,10 @@ private fun FlomoMobileApp(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (syncHealth.connected) c.accent.copy(alpha = 0.16f) else c.card)
+                                .background(if (syncHealth.connected) c.accent.copy(alpha = 0.14f) else c.card)
                                 .border(
                                     width = 0.8.dp,
-                                    color = if (syncHealth.connected) Color(0xFF34D399).copy(alpha = 0.35f) else c.border,
+                                    color = if (syncHealth.connected) c.success.copy(alpha = 0.35f) else c.border,
                                     shape = RoundedCornerShape(14.dp)
                                 )
                                 .clickable(enabled = !isSyncingNow) {
@@ -1097,45 +1106,47 @@ private fun FlomoMobileApp(
                     }
                 }
 
-                // Quick Filter Bar for All & Tag views
-                if (activeTab == MobileTab.All || activeTab is MobileTab.Tag) {
-                    val hasAnyQuickFilter = filterUntagged || filterWithImages || filterRangeDays > 0
+                // Flomo-style quick entry chips on main feed (Daily Review & Random Walk)
+                if (activeTab == MobileTab.All) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (activeTab == MobileTab.All) {
-                            QuickFilterPill("无标签", filterUntagged) { filterUntagged = !filterUntagged }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.card)
+                                .border(0.6.dp, c.border, RoundedCornerShape(12.dp))
+                                .clickable { activeTab = MobileTab.Review }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("每日回顾", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = c.textPrimary)
                         }
-                        QuickFilterPill("含图片", filterWithImages) { filterWithImages = !filterWithImages }
-                        QuickFilterPill("近 7 天", filterRangeDays == 7) {
-                            filterRangeDays = if (filterRangeDays == 7) 0 else 7
-                        }
-                        QuickFilterPill("近 30 天", filterRangeDays == 30) {
-                            filterRangeDays = if (filterRangeDays == 30) 0 else 30
-                        }
-                        if (hasAnyQuickFilter) {
-                            Text(
-                                "重置",
-                                style = t.meta,
-                                color = c.tagText,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        filterUntagged = false
-                                        filterWithImages = false
-                                        filterRangeDays = 0
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                            )
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.card)
+                                .border(0.6.dp, c.border, RoundedCornerShape(12.dp))
+                                .clickable { activeTab = MobileTab.Random }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Rounded.Shuffle, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("随机漫步", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = c.textPrimary)
                         }
                     }
                 }
+
 
                 // Trash banner with one-tap empty trash
                 if (activeTab == MobileTab.Trash) {
@@ -1155,7 +1166,7 @@ private fun FlomoMobileApp(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(7.dp))
-                                    .background(Color(0xFFE06C6C).copy(alpha = 0.14f))
+                                    .background(c.danger.copy(alpha = 0.14f))
                                     .clickable {
                                         val ids = displayedNotes.map { it.id }
                                         scope.launch {
@@ -1165,7 +1176,7 @@ private fun FlomoMobileApp(
                                     }
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
-                                Text("清空回收站", style = t.meta, fontWeight = FontWeight.Medium, color = Color(0xFFE06C6C))
+                                Text("清空回收站", style = t.meta, fontWeight = FontWeight.Medium, color = c.danger)
                             }
                         }
                     }
@@ -1493,46 +1504,69 @@ private fun FlomoMobileApp(
                 }
             }
 
-            // Floating action column: scroll-to-top + sage-green capture FAB
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 20.dp, bottom = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                AnimatedVisibility(
-                    visible = showScrollToTop,
-                    enter = fadeIn(),
-                    exit = fadeOut()
+            // Flomo-style floating bottom capture bar + scroll-to-top button
+            if (activeTab != MobileTab.Review && activeTab != MobileTab.Random && activeTab != MobileTab.Trash) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 16.dp)
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(c.card)
-                            .border(1.dp, c.border, CircleShape)
-                            .clickable { scope.launch { listState.animateScrollToItem(0) } },
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(c.cardElevated)
+                            .border(0.8.dp, c.border, RoundedCornerShape(26.dp))
+                            .clickable(onClick = onOpenQuickCapture)
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            Icons.Rounded.KeyboardArrowUp,
-                            contentDescription = "回到顶部",
-                            tint = c.textSecondary,
-                            modifier = Modifier.size(22.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(c.accent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "新建笔记", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            text = "现在的想法是...",
+                            fontSize = 14.5.sp,
+                            color = c.textMuted,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
+            }
 
+            AnimatedVisibility(
+                visible = showScrollToTop && activeTab != MobileTab.Review && activeTab != MobileTab.Random,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 20.dp, bottom = 82.dp)
+            ) {
                 Box(
                     modifier = Modifier
-                        .size(54.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
-                        .background(c.accent)
-                        .clickable(onClick = onOpenQuickCapture),
+                        .background(c.card)
+                        .border(1.dp, c.border, CircleShape)
+                        .clickable { scope.launch { listState.animateScrollToItem(0) } },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "新建笔记", tint = Color.White, modifier = Modifier.size(26.dp))
+                    Icon(
+                        Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = "回到顶部",
+                        tint = c.textSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
         }
@@ -1634,7 +1668,9 @@ private fun MobileHeatmap(
     onSelectDay: (String) -> Unit
 ) {
     val c = WhimTheme.colors
+    val t = WhimTheme.typography
     val dayFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
+    val monthFmt = remember { SimpleDateFormat("M月", Locale.SIMPLIFIED_CHINESE) }
     val todayKey = remember { dayFmt.format(Date()) }
     val cols = 12
     val rows = 7
@@ -1649,76 +1685,93 @@ private fun MobileHeatmap(
             }
         }
     }
+    val monthLabels = remember {
+        listOf(-2, -1, 0).map { offset ->
+            val cal = Calendar.getInstance()
+            cal.add(Calendar.MONTH, offset)
+            monthFmt.format(cal.time)
+        }
+    }
 
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        dates.forEach { col ->
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                col.forEach { key ->
-                    val cnt = dailyCounts[key] ?: 0
-                    val isToday = key == todayKey
-                    val isSelected = key == selectedDay
-                    Box(
-                        modifier = Modifier
-                            .size(14.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(c.heatmapColor(cnt))
-                            .then(
-                                when {
-                                    isSelected -> Modifier.border(1.5.dp, c.tagText, RoundedCornerShape(3.dp))
-                                    isToday -> Modifier.border(1.dp, c.textSecondary, RoundedCornerShape(3.dp))
-                                    else -> Modifier
-                                }
-                            )
-                            .clickable { onSelectDay(key) }
-                    )
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            dates.forEach { col ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    col.forEach { key ->
+                        val cnt = dailyCounts[key] ?: 0
+                        val isToday = key == todayKey
+                        val isSelected = key == selectedDay
+                        Box(
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clip(RoundedCornerShape(3.5.dp))
+                                .background(c.heatmapColor(cnt))
+                                .then(
+                                    when {
+                                        isSelected -> Modifier.border(1.5.dp, c.tagText, RoundedCornerShape(3.5.dp))
+                                        isToday -> Modifier.border(1.2.dp, c.accent, RoundedCornerShape(3.5.dp))
+                                        else -> Modifier
+                                    }
+                                )
+                                .clickable { onSelectDay(key) }
+                        )
+                    }
                 }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(end = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            monthLabels.forEach { m ->
+                Text(m, style = t.meta, fontSize = 11.sp, color = c.textMuted)
             }
         }
     }
 }
 
 @Composable
-private fun DrawerNavRow(icon: ImageVector, title: String, active: Boolean, onClick: () -> Unit) {
+private fun DrawerNavRow(
+    icon: ImageVector,
+    title: String,
+    active: Boolean,
+    trailingText: String? = null,
+    onClick: () -> Unit
+) {
     val c = WhimTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(11.dp))
             .background(if (active) c.accent else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 13.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Icon(icon, contentDescription = null, tint = if (active) Color.White else c.textSecondary, modifier = Modifier.size(18.dp))
         Text(
             text = title,
-            fontSize = 14.sp,
+            fontSize = 14.5.sp,
             fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-            color = if (active) Color.White else c.textPrimary
+            color = if (active) Color.White else c.textPrimary,
+            modifier = Modifier.weight(1f)
         )
-    }
-}
-
-@Composable
-private fun QuickFilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
-    val c = WhimTheme.colors
-    val t = WhimTheme.typography
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) c.accent else c.card)
-            .border(0.7.dp, if (selected) c.accent else c.border, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 5.dp)
-    ) {
-        Text(
-            text = label,
-            style = t.meta,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            color = if (selected) Color.White else c.textSecondary
-        )
+        if (!trailingText.isNullOrEmpty()) {
+            Text(
+                text = trailingText,
+                fontSize = 11.5.sp,
+                color = if (active) Color.White.copy(alpha = 0.85f) else c.textMuted
+            )
+        } else if (active) {
+            Icon(
+                Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.9f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 
@@ -2084,7 +2137,7 @@ private fun FlomoMobileNoteCard(
     var contentOverflow by remember(note.id, note.updatedAt) { mutableStateOf(false) }
     var inlineReplies by remember(note.id) { mutableStateOf<List<WhimNote>>(emptyList()) }
     var loadingReplies by remember(note.id) { mutableStateOf(false) }
-    val maxCollapsedPx = with(LocalDensity.current) { 340.dp.roundToPx() }
+    val maxCollapsedPx = with(LocalDensity.current) { 150.dp.roundToPx() }
 
     LaunchedEffect(textExpanded, note.replyCount, repliesVersion, isTrash) {
         if (textExpanded && !isTrash && note.replyCount > 0) {
@@ -2112,15 +2165,17 @@ private fun FlomoMobileNoteCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(c.card)
+            .border(0.6.dp, c.border, RoundedCornerShape(12.dp))
+            .animateContentSize(animationSpec = tween(180))
             .pointerInput(note.id, isTrash) {
                 if (!isTrash) {
                     detectTapGestures(onDoubleTap = { onEdit() })
                 }
             }
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2150,24 +2205,30 @@ private fun FlomoMobileNoteCard(
                         "彻底删除",
                         style = t.meta,
                         fontWeight = FontWeight.Medium,
-                        color = Color(0xFFE06C6C),
+                        color = c.danger,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFFE06C6C).copy(alpha = 0.12f))
+                            .background(c.danger.copy(alpha = 0.12f))
                             .clickable(onClick = onPurge)
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
             } else {
                 Box {
-                    Icon(
-                        Icons.Rounded.MoreHoriz,
-                        contentDescription = "更多",
-                        tint = c.textMuted,
+                    Box(
                         modifier = Modifier
-                            .size(20.dp)
-                            .clickable { menuExpanded = true }
-                    )
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .clickable { menuExpanded = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.MoreHoriz,
+                            contentDescription = "更多",
+                            tint = c.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                         DropdownMenuItem(
                             text = { Text("编辑") },
@@ -2208,7 +2269,7 @@ private fun FlomoMobileNoteCard(
                     .fillMaxWidth()
                     .layout { measurable, constraints ->
                         val placeable = measurable.measure(constraints.copy(maxHeight = Constraints.Infinity))
-                        val overflows = placeable.height > maxCollapsedPx + 24
+                        val overflows = placeable.height > maxCollapsedPx + 18
                         if (contentOverflow != overflows) {
                             contentOverflow = overflows
                         }
@@ -2217,35 +2278,20 @@ private fun FlomoMobileNoteCard(
                             placeable.placeRelative(0, 0)
                         }
                     },
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 parsed.blocks.forEach { block ->
                     when (block) {
                         is MobileCardBlock.TextBlock -> MobileMarkdownChunksView(chunks = block.chunks)
                         is MobileCardBlock.ImageBlock -> {
-                            val ratio = remember(block.path) { MobileImageBoundsCache.aspectRatio(block.path) }
-                            val req = remember(block.path) {
-                                ImageRequest.Builder(context)
-                                    .data(File(block.path))
-                                    .size(960, 960)
-                                    .precision(Precision.INEXACT)
-                                    .crossfade(160)
-                                    .build()
-                            }
-                            AsyncImage(
-                                model = req,
+                            MobileInlineImage(
+                                path = block.path,
+                                allImagePaths = parsed.allImagePaths,
                                 contentDescription = "内联图片",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 280.dp)
-                                    .aspectRatio(ratio)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(c.canvas)
-                                    .clickable {
-                                        val idx = parsed.allImagePaths.indexOf(block.path).coerceAtLeast(0)
-                                        onTapImage(parsed.allImagePaths, idx)
-                                    }
+                                maxHeightDp = 210,
+                                cornerRadiusDp = 9,
+                                showCounterBadge = false,
+                                onTapImage = onTapImage
                             )
                         }
                     }
@@ -2268,8 +2314,9 @@ private fun FlomoMobileNoteCard(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(104.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(9.dp))
                                     .background(c.canvas)
+                                    .border(0.6.dp, c.border, RoundedCornerShape(9.dp))
                                     .clickable {
                                         val idx = parsed.allImagePaths.indexOf(att.localPath).coerceAtLeast(0)
                                         onTapImage(parsed.allImagePaths, idx)
@@ -2285,12 +2332,13 @@ private fun FlomoMobileNoteCard(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(44.dp)
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, c.card)
+                                colors = listOf(Color.Transparent, c.card.copy(alpha = 0.85f), c.card)
                             )
                         )
+                        .clickable { textExpanded = true }
                 )
             }
         }
@@ -2357,16 +2405,17 @@ private fun FlomoMobileNoteCard(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .height(IntrinsicSize.Min)
+                                .clip(RoundedCornerShape(9.dp))
                                 .background(c.canvas.copy(alpha = 0.65f))
-                                .border(0.6.dp, c.border.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                .border(0.6.dp, c.border.copy(alpha = 0.6f), RoundedCornerShape(9.dp))
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .width(2.5.dp)
-                                    .height(18.dp)
+                                    .fillMaxHeight()
                                     .clip(RoundedCornerShape(2.dp))
                                     .background(c.accent.copy(alpha = 0.7f))
                             )
@@ -2401,29 +2450,14 @@ private fun FlomoMobileNoteCard(
                                     when (block) {
                                         is MobileCardBlock.TextBlock -> MobileMarkdownChunksView(chunks = block.chunks)
                                         is MobileCardBlock.ImageBlock -> {
-                                            val ratio = remember(block.path) { MobileImageBoundsCache.aspectRatio(block.path) }
-                                            val req = remember(block.path) {
-                                                ImageRequest.Builder(context)
-                                                    .data(File(block.path))
-                                                    .size(960, 960)
-                                                    .precision(Precision.INEXACT)
-                                                    .crossfade(160)
-                                                    .build()
-                                            }
-                                            AsyncImage(
-                                                model = req,
+                                            MobileInlineImage(
+                                                path = block.path,
+                                                allImagePaths = replyParsed.allImagePaths,
                                                 contentDescription = "追记图片",
-                                                contentScale = ContentScale.Fit,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(max = 240.dp)
-                                                    .aspectRatio(ratio)
-                                                    .clip(RoundedCornerShape(7.dp))
-                                                    .background(c.card)
-                                                    .clickable {
-                                                        val imgIdx = replyParsed.allImagePaths.indexOf(block.path).coerceAtLeast(0)
-                                                        onTapImage(replyParsed.allImagePaths, imgIdx)
-                                                    }
+                                                maxHeightDp = 200,
+                                                cornerRadiusDp = 8,
+                                                showCounterBadge = false,
+                                                onTapImage = onTapImage
                                             )
                                         }
                                     }
@@ -2438,35 +2472,50 @@ private fun FlomoMobileNoteCard(
         val canExpand = contentOverflow || hasReplies
         val expandLabel = when {
             textExpanded -> if (contentOverflow) "收起" else "收起追记"
-            contentOverflow && hasReplies -> "展开全文 · 含 ${note.replyCount} 条追记"
-            contentOverflow -> "展开全文"
+            contentOverflow && hasReplies -> "展开 · 含 ${note.replyCount} 条追记"
+            contentOverflow -> "展开"
             else -> "展开 ${note.replyCount} 条追记"
         }
 
         if (canExpand || !isTrash) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (canExpand) {
-                    Text(
-                        text = expandLabel,
-                        style = t.meta,
-                        fontWeight = FontWeight.Medium,
-                        color = c.tagText,
-                        modifier = Modifier.clickable { textExpanded = !textExpanded }
-                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { textExpanded = !textExpanded }
+                            .padding(horizontal = 2.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = expandLabel,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.tagText
+                        )
+                        Icon(
+                            imageVector = if (textExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = c.tagText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 } else {
-                    Spacer(Modifier.width(1.dp))
+                    Spacer(Modifier.weight(1f))
                 }
                 if (!isTrash) {
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (hasReplies) c.canvas else Color.Transparent)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (hasReplies) c.accent.copy(alpha = 0.12f) else Color.Transparent)
                             .clickable(onClick = onOpenThread)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -2474,7 +2523,7 @@ private fun FlomoMobileNoteCard(
                             Icons.Rounded.ChatBubbleOutline,
                             contentDescription = "追记",
                             tint = if (hasReplies) c.accent else c.textMuted,
-                            modifier = Modifier.size(12.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
                             if (hasReplies) "写追记 (${note.replyCount})" else "追记",
@@ -2489,17 +2538,24 @@ private fun FlomoMobileNoteCard(
     }
 }
 
+/**
+ * Constraint-safe inline image renderer using explicit fitted dimensions from BoxWithConstraints.
+ * Prevents Compose fillMaxWidth + heightIn(max) + aspectRatio constraint conflicts that previously
+ * caused text blocks to overlap images.
+ */
 @Composable
-private fun MobileDeckFramedImage(
+internal fun MobileInlineImage(
     path: String,
     allImagePaths: List<String>,
     contentDescription: String,
-    maxHeightDp: Int = 280,
+    maxHeightDp: Int = 210,
+    cornerRadiusDp: Int = 9,
+    showCounterBadge: Boolean = false,
     onTapImage: (List<String>, Int) -> Unit
 ) {
     val c = WhimTheme.colors
     val context = LocalContext.current
-    val ratio = remember(path) { MobileImageBoundsCache.aspectRatio(path) }
+    val ratio = remember(path) { MobileImageBoundsCache.aspectRatio(path).coerceIn(0.45f, 2.5f) }
     val req = remember(path) {
         ImageRequest.Builder(context)
             .data(File(path))
@@ -2511,42 +2567,65 @@ private fun MobileDeckFramedImage(
     val imgIdx = remember(path, allImagePaths) { allImagePaths.indexOf(path).coerceAtLeast(0) }
     val totalImages = allImagePaths.size
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(c.canvas)
-            .border(1.dp, c.textMuted.copy(alpha = 0.26f), RoundedCornerShape(10.dp))
-            .clickable { onTapImage(allImagePaths, imgIdx) }
-    ) {
-        AsyncImage(
-            model = req,
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Fit,
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val availW = maxWidth
+        val naturalH = availW / ratio
+        val fittedH = naturalH.coerceIn(72.dp, maxHeightDp.dp)
+        val fittedW = (fittedH * ratio).coerceAtMost(availW)
+
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = maxHeightDp.dp)
-                .aspectRatio(ratio)
-        )
-        if (totalImages > 1) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.58f))
-                    .padding(horizontal = 8.dp, vertical = 2.5.dp)
-            ) {
-                Text(
-                    text = "${imgIdx + 1} / $totalImages",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White
-                )
+                .size(width = fittedW, height = fittedH)
+                .clip(RoundedCornerShape(cornerRadiusDp.dp))
+                .clipToBounds()
+                .background(c.canvas)
+                .border(0.8.dp, c.border, RoundedCornerShape(cornerRadiusDp.dp))
+                .clickable { onTapImage(allImagePaths, imgIdx) }
+        ) {
+            AsyncImage(
+                model = req,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (showCounterBadge && totalImages > 1) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.58f))
+                        .padding(horizontal = 8.dp, vertical = 2.5.dp)
+                ) {
+                    Text(
+                        text = "${imgIdx + 1} / $totalImages",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun MobileDeckFramedImage(
+    path: String,
+    allImagePaths: List<String>,
+    contentDescription: String,
+    maxHeightDp: Int = 260,
+    onTapImage: (List<String>, Int) -> Unit
+) {
+    MobileInlineImage(
+        path = path,
+        allImagePaths = allImagePaths,
+        contentDescription = contentDescription,
+        maxHeightDp = maxHeightDp,
+        cornerRadiusDp = 10,
+        showCounterBadge = true,
+        onTapImage = onTapImage
+    )
 }
 
 @Composable
@@ -3151,36 +3230,47 @@ private fun MobileCardDeck(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .size(42.dp)
+                        .clip(CircleShape)
                         .background(c.card)
-                        .clickable(enabled = currentIndex > 0) { goPrev() }
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .border(0.8.dp, c.border, CircleShape)
+                        .clickable(enabled = currentIndex > 0) { goPrev() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text("上一张", style = t.meta, color = if (currentIndex > 0) c.textPrimary else c.textMuted)
+                    Icon(
+                        Icons.Rounded.ChevronLeft,
+                        contentDescription = "上一张",
+                        tint = if (currentIndex > 0) c.textPrimary else c.textMuted,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
                 Text(
-                    "${currentIndex + 1} / ${notes.size} · 左右滑动切卡",
-                    style = t.meta,
+                    "${currentIndex + 1}/${notes.size} 条笔记",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
                     color = c.textSecondary
                 )
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .size(42.dp)
+                        .clip(CircleShape)
                         .background(c.accent)
-                        .clickable { swipeNext(-1f) }
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .clickable { swipeNext(-1f) },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        if (currentIndex + 1 >= notes.size) "完成" else "下一张",
-                        style = t.meta,
-                        color = Color.White,
-                        fontWeight = FontWeight.Medium
+                    Icon(
+                        Icons.Rounded.ChevronRight,
+                        contentDescription = if (currentIndex + 1 >= notes.size) "完成" else "下一张",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -3279,7 +3369,7 @@ private fun AnnotatedString.Builder.appendPlainWithInlineTags(
                     linkInteractionListener = { MobileTagDispatch.onTap?.invoke(normalized) }
                 )
             ) {
-                append("#$rawTag")
+                append("\u2009#$rawTag\u2009")
             }
         } else {
             append("#$rawTag")

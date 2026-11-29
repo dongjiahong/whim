@@ -46,8 +46,24 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 CUR_VER="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION" 2>/dev/null || echo "0.1.0")"
 CUR_CODE="$(grep -E 'versionCode = [0-9]+' android/app/build.gradle.kts | head -n 1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')"
 NEXT_CODE=$(( ${CUR_CODE:-0} + 1 ))
+PREV_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
 
-echo "==> Release plan: $CUR_VER -> $VER (tag: $TAG, branch: $BRANCH, buildCode: $NEXT_CODE)"
+if [ -n "$PREV_TAG" ]; then
+  LOG_RANGE="${PREV_TAG}..HEAD"
+else
+  LOG_RANGE="HEAD"
+fi
+
+COMMIT_LOG="$(git log "$LOG_RANGE" --no-merges --pretty=format:'- %s (%h)' | grep -vE '^- chore\(release\): ' || true)"
+if [ -z "$COMMIT_LOG" ]; then
+  COMMIT_LOG="- 常规优化与版本更新"
+fi
+
+echo "==> Release plan: $CUR_VER -> $VER (tag: $TAG, prev: ${PREV_TAG:-none}, branch: $BRANCH, buildCode: $NEXT_CODE)"
+echo ""
+echo "==> Changelog ($LOG_RANGE):"
+echo "$COMMIT_LOG"
+echo ""
 
 if git rev-parse "$TAG" >/dev/null 2>&1; then
   echo "Error: git tag $TAG already exists." >&2
@@ -57,7 +73,7 @@ fi
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "[dry-run] Would update VERSION, macos/Resources/Info.plist, android/app/build.gradle.kts, GitHubUpdater.kt"
   echo "[dry-run] Would run ./scripts/test.sh, ./scripts/build-macos.sh, ./scripts/build-mcp.sh"
-  echo "[dry-run] Would commit 'chore(release): $TAG' and create tag '$TAG'"
+  echo "[dry-run] Would commit 'chore(release): $TAG' and create annotated tag '$TAG' with the changelog above"
   if [ "$NO_PUSH" -eq 0 ]; then
     echo "[dry-run] Would push: git push origin $BRANCH && git push origin $TAG"
   fi
@@ -85,10 +101,19 @@ sed -i '' -E "s/const val CURRENT_VERSION = \"[^\"]+\"/const val CURRENT_VERSION
 "$ROOT_DIR/scripts/build-macos.sh"
 "$ROOT_DIR/scripts/build-mcp.sh"
 
-# 3. Commit and tag locally
+# 3. Commit and create annotated tag with git commit log
+TAG_MSG_FILE="$(mktemp)"
+trap 'rm -f "$TAG_MSG_FILE"' EXIT
+{
+  echo "Release $TAG"
+  echo ""
+  echo "## 更新日志"
+  echo "$COMMIT_LOG"
+} > "$TAG_MSG_FILE"
+
 git add VERSION macos/Resources/Info.plist android/app/build.gradle.kts android/app/src/main/kotlin/com/whim/app/update/GitHubUpdater.kt
-git commit -m "chore(release): $TAG"
-git tag -a "$TAG" -m "Release $TAG"
+git commit -m "chore(release): $TAG" -m "$COMMIT_LOG"
+git tag -a "$TAG" -F "$TAG_MSG_FILE"
 
 # 4. Push branch and tag to trigger GitHub Actions Release workflow
 if [ "$NO_PUSH" -eq 1 ]; then

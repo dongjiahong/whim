@@ -46,8 +46,11 @@ enum FlomoPalette {
     static func danger(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color(hex: 0xE06C6C) : Color(hex: 0xC93B3B)
     }
+    static func success(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(hex: 0x34D399) : Color(hex: 0x2B8A5B)
+    }
     static func warning(_ scheme: ColorScheme) -> Color {
-        Color(hex: 0xE5A03D)
+        scheme == .dark ? Color(hex: 0xF59E0B) : Color(hex: 0xD97706)
     }
     static func textPrimary(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color(hex: 0xE6E6E6) : Color(hex: 0x1E1E1E)

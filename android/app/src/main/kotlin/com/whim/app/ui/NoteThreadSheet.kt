@@ -502,29 +502,14 @@ private fun ThreadRichBody(
             when (block) {
                 is MobileCardBlock.TextBlock -> MobileMarkdownChunksView(chunks = block.chunks)
                 is MobileCardBlock.ImageBlock -> {
-                    val ratio = remember(block.path) { MobileImageBoundsCache.aspectRatio(block.path) }
-                    val req = remember(block.path) {
-                        ImageRequest.Builder(context)
-                            .data(File(block.path))
-                            .size(960, 960)
-                            .precision(Precision.INEXACT)
-                            .crossfade(160)
-                            .build()
-                    }
-                    AsyncImage(
-                        model = req,
+                    com.whim.app.MobileInlineImage(
+                        path = block.path,
+                        allImagePaths = parsed.allImagePaths,
                         contentDescription = "内联图片",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                            .aspectRatio(ratio)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(c.canvas)
-                            .clickable {
-                                val idx = parsed.allImagePaths.indexOf(block.path).coerceAtLeast(0)
-                                onTapImage(parsed.allImagePaths, idx)
-                            }
+                        maxHeightDp = 240,
+                        cornerRadiusDp = 8,
+                        showCounterBadge = false,
+                        onTapImage = onTapImage
                     )
                 }
             }

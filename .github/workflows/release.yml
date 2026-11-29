@@ -96,10 +96,37 @@ jobs:
     needs: [build-macos, build-android]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: release-files
           merge-multiple: true
+      - name: Generate Release Notes from Git Commits
+        run: |
+          CUR_TAG="${GITHUB_REF_NAME}"
+          PREV_TAG="$(git tag --sort=-v:refname | grep -E '^v[0-9]+' | grep -vxF "$CUR_TAG" | head -n 1 || true)"
+          if [ -n "$PREV_TAG" ]; then
+            RANGE="${PREV_TAG}..${CUR_TAG}"
+          else
+            RANGE="${CUR_TAG}"
+          fi
+          COMMITS="$(git log "$RANGE" --no-merges --pretty=format:'- %s (%h)' | grep -vE '^- chore\(release\): ' || true)"
+          {
+            echo "## 更新日志"
+            echo ""
+            if [ -n "$COMMITS" ]; then
+              echo "$COMMITS"
+            else
+              echo "- 常规优化与版本更新"
+            fi
+            if [ -n "$PREV_TAG" ]; then
+              echo ""
+              echo "**完整变更对比**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${CUR_TAG}"
+            fi
+          } > RELEASE_NOTES.md
+          cat RELEASE_NOTES.md
       - name: Generate SHA256SUMS
         run: |
           cd release-files
@@ -108,7 +135,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.md
           files: |
             release-files/Whim-macOS.zip
             release-files/whim-mcp-macos-arm64.tar.gz

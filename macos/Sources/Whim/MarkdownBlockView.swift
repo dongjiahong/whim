@@ -123,7 +123,7 @@ private enum MarkdownRenderCache {
 
     private static func inlineAttributed(
         _ raw: String,
-        size: CGFloat = 14,
+        size: CGFloat = 14.5,
         weight: Font.Weight = .regular,
         color: Color,
         scheme: ColorScheme,
@@ -339,7 +339,7 @@ struct MarkdownBlockView: View, Equatable {
                 switch chunk {
                 case .richText(_, let attr):
                     Text(attr)
-                        .lineSpacing(5)
+                        .lineSpacing(6)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .environment(\.openURL, OpenURLAction { url in

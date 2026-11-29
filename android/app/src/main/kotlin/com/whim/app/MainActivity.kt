@@ -38,18 +38,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -124,7 +120,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -135,8 +130,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -376,9 +369,6 @@ private fun FlomoMobileApp(
     var repliesVersion by remember { mutableStateOf(0) }
     var renamingTag by remember { mutableStateOf<String?>(null) }
     var isRenamingTag by remember { mutableStateOf(false) }
-    var filterUntagged by remember { mutableStateOf(false) }
-    var filterWithImages by remember { mutableStateOf(false) }
-    var filterRangeDays by remember { mutableStateOf(0) }
     var lastDeletedNoteId by remember { mutableStateOf<String?>(null) }
     var undoDismissJob by remember { mutableStateOf<Job?>(null) }
     var randomSeed by remember { mutableStateOf(0) }
@@ -395,7 +385,6 @@ private fun FlomoMobileApp(
     var pairedPeers by remember { mutableStateOf<List<WhimSyncPeer>>(emptyList()) }
     var syncToast by remember { mutableStateOf("") }
     var syncToastJob by remember { mutableStateOf<Job?>(null) }
-    var peerStatuses by remember { mutableStateOf<List<com.whim.app.core.WhimPeerSyncStatus>>(emptyList()) }
     var syncHealth by remember { mutableStateOf(WhimSyncHealthStatus()) }
     var isSyncingNow by remember { mutableStateOf(false) }
     var latestUpdateRelease by remember { mutableStateOf<com.whim.app.update.ReleaseInfo?>(null) }
@@ -404,13 +393,9 @@ private fun FlomoMobileApp(
     var foregroundSyncTrigger by remember { mutableStateOf(0) }
 
     fun buildFilterForTab(tab: MobileTab, cursor: WhimNoteCursor?): WhimListFilter? {
-        val quickDateFrom = if (filterRangeDays > 0) System.currentTimeMillis() - filterRangeDays * 86_400_000L else 0L
         return when (tab) {
             MobileTab.All -> WhimListFilter(
                 query = searchQuery,
-                onlyUntagged = filterUntagged,
-                onlyWithImages = filterWithImages,
-                dateFromMs = quickDateFrom,
                 limit = pageSize,
                 cursor = cursor
             )
@@ -441,8 +426,6 @@ private fun FlomoMobileApp(
             is MobileTab.Tag -> WhimListFilter(
                 query = searchQuery,
                 tagPrefix = tab.path,
-                onlyWithImages = filterWithImages,
-                dateFromMs = quickDateFrom,
                 limit = pageSize,
                 cursor = cursor
             )
@@ -604,7 +587,7 @@ private fun FlomoMobileApp(
         }
     }
 
-    LaunchedEffect(activeTab, reviewOffsetDays, searchQuery, randomSeed, filterUntagged, filterWithImages, filterRangeDays) {
+    LaunchedEffect(activeTab, reviewOffsetDays, searchQuery, randomSeed) {
         if (searchQuery.isNotEmpty()) {
             delay(180L)
         }
@@ -674,7 +657,6 @@ private fun FlomoMobileApp(
         runCatching { pairedPeers = WhimCoreBridge.listPairedPeers() }
         runCatching { syncHealth = WhimCoreBridge.checkSyncHealth(activeProbe = true) }
         if (res != null) {
-            peerStatuses = res.peers
             if (res.notesMerged > 0 || res.blobsDownloaded > 0 || WhimCoreBridge.dataVersion() != lastLoadedVersion) {
                 reload()
                 WhimWidgetProvider.refreshAll(context)
@@ -710,7 +692,6 @@ private fun FlomoMobileApp(
                 runCatching { pairedPeers = WhimCoreBridge.listPairedPeers() }
                 runCatching { syncHealth = WhimCoreBridge.checkSyncHealth(activeProbe = false) }
                 if (res != null) {
-                    peerStatuses = res.peers
                     if (res.notesMerged > 0 || res.blobsDownloaded > 0 || WhimCoreBridge.dataVersion() != lastLoadedVersion) {
                         reload()
                         WhimWidgetProvider.refreshAll(context)
@@ -736,11 +717,6 @@ private fun FlomoMobileApp(
             showSearch || searchQuery.isNotEmpty() -> {
                 searchQuery = ""
                 showSearch = false
-            }
-            filterUntagged || filterWithImages || filterRangeDays > 0 -> {
-                filterUntagged = false
-                filterWithImages = false
-                filterRangeDays = 0
             }
             activeTab != MobileTab.All -> {
                 activeTab = MobileTab.All
@@ -965,7 +941,6 @@ private fun FlomoMobileApp(
                                             runCatching { pairedPeers = WhimCoreBridge.listPairedPeers() }
                                             val health = runCatching { WhimCoreBridge.checkSyncHealth(activeProbe = true) }.getOrNull()
                                             if (health != null) syncHealth = health
-                                            if (res != null) peerStatuses = res.peers
                                             isSyncingNow = false
                                             syncToast = when {
                                                 health != null && health.connected -> {
@@ -1038,7 +1013,7 @@ private fun FlomoMobileApp(
                                         .align(Alignment.TopEnd)
                                         .size(7.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xFFEF4444))
+                                        .background(c.danger)
                                 )
                             }
                         }
@@ -1339,8 +1314,7 @@ private fun FlomoMobileApp(
                         scope.launch {
                             isPullRefreshing = true
                             runCatching {
-                                val res = WhimCoreBridge.syncOnce(timeoutSec = 4)
-                                peerStatuses = res.peers
+                                WhimCoreBridge.syncOnce(timeoutSec = 4)
                             }
                             refreshMetadata()
                             loadFirstPage()
@@ -1366,7 +1340,7 @@ private fun FlomoMobileApp(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
-                                        if (searchQuery.isEmpty()) "暂无笔记，点击右下角记下第一个想法" else "未找到匹配“$searchQuery”的笔记",
+                                        if (searchQuery.isEmpty()) "暂无笔记，点击底部输入框记下第一个想法" else "未找到匹配“$searchQuery”的笔记",
                                         style = t.body,
                                         color = c.textMuted
                                     )
@@ -1392,7 +1366,6 @@ private fun FlomoMobileApp(
                                     highlightQuery = searchQuery,
                                     repliesVersion = repliesVersion,
                                     modifier = Modifier.animateItem(),
-                                    onTapTag = { path -> activeTab = MobileTab.Tag(path) },
                                     onTapImage = { paths, idx -> lightboxImages = paths to idx },
                                     onOpenThread = { threadNote = note },
                                     onEdit = { onEditNote(note) },
@@ -2110,7 +2083,6 @@ internal object MobileCardParseCache {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FlomoMobileNoteCard(
     note: WhimNote,
@@ -2118,7 +2090,6 @@ private fun FlomoMobileNoteCard(
     highlightQuery: String = "",
     repliesVersion: Int = 0,
     modifier: Modifier = Modifier,
-    onTapTag: (String) -> Unit,
     onTapImage: (List<String>, Int) -> Unit,
     onOpenThread: () -> Unit,
     onEdit: () -> Unit,

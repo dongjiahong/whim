@@ -15,12 +15,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -67,7 +65,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import com.whim.app.MobileCardBlock
 import com.whim.app.MobileCardParseCache
-import com.whim.app.MobileImageBoundsCache
+import com.whim.app.MobileInlineImage
 import com.whim.app.MobileMarkdownChunksView
 import com.whim.app.core.WhimAttachment
 import com.whim.app.core.WhimCoreBridge
@@ -502,7 +500,7 @@ private fun ThreadRichBody(
             when (block) {
                 is MobileCardBlock.TextBlock -> MobileMarkdownChunksView(chunks = block.chunks)
                 is MobileCardBlock.ImageBlock -> {
-                    com.whim.app.MobileInlineImage(
+                    MobileInlineImage(
                         path = block.path,
                         allImagePaths = parsed.allImagePaths,
                         contentDescription = "内联图片",

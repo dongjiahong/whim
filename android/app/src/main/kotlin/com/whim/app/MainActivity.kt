@@ -2303,10 +2303,10 @@ private fun FlomoMobileNoteCard(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .height(18.dp)
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, c.card.copy(alpha = 0.85f), c.card)
+                                colors = listOf(Color.Transparent, c.card.copy(alpha = 0.6f), c.card)
                             )
                         )
                         .clickable { textExpanded = true }

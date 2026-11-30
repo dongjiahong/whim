@@ -2713,11 +2713,11 @@ private struct FlomoNoteCard: View {
             .overlay(alignment: .bottom) {
                 if isCollapsed {
                     LinearGradient(
-                        colors: [FlomoPalette.card(scheme).opacity(0), FlomoPalette.card(scheme).opacity(0.85), FlomoPalette.card(scheme)],
+                        colors: [FlomoPalette.card(scheme).opacity(0), FlomoPalette.card(scheme).opacity(0.6), FlomoPalette.card(scheme)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: 54)
+                    .frame(height: 20)
                     .whimClickable(cornerRadius: 6, hoverFill: false)
                     .onTapGesture {
                         withAnimation(.easeInOut(duration: 0.18)) {

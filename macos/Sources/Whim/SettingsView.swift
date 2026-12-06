@@ -1260,6 +1260,10 @@ struct SettingsModalView: View {
                 if updater.downloading {
                     ProgressView(value: updater.downloadProgress)
                         .tint(FlomoPalette.accent(scheme))
+                } else if updater.installing {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(FlomoPalette.accent(scheme))
                 }
 
                 if let notes = updater.latestRelease?.body, !notes.isEmpty, updater.hasUpdate {
@@ -1285,19 +1289,19 @@ struct SettingsModalView: View {
                     ) {
                         updater.checkForUpdates()
                     }
-                    .disabled(updater.checking || updater.downloading)
+                    .disabled(updater.checking || updater.isBusy)
 
                     if updater.hasUpdate {
                         WhimPrimaryButton(
-                            title: updater.downloading ? "下载安装中..." : "一键更新并重启",
+                            title: updater.downloading ? "下载中..." : (updater.installing ? "安装重启中..." : "一键更新并重启"),
                             icon: "arrow.down.circle",
                             compact: true
                         ) {
                             updater.downloadAndInstall()
                         }
-                        .disabled(updater.downloading)
+                        .disabled(updater.isBusy)
 
-                        if !updater.downloading {
+                        if !updater.isBusy {
                             WhimSecondaryButton(title: "跳过此版本", compact: true) {
                                 updater.skipCurrentRelease()
                             }

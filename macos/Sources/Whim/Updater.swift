@@ -51,6 +51,16 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            completed = true
+            let err = NSError(
+                domain: "WhimUpdater",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "下载失败（HTTP \(http.statusCode)）"]
+            )
+            onFinish(nil, err)
+            return
+        }
         // Move to a stable temp file immediately before URLSession deletes `location` upon return.
         let fm = FileManager.default
         let stableTemp = fm.temporaryDirectory.appendingPathComponent("whim-dl-\(UUID().uuidString).zip")
@@ -88,9 +98,12 @@ final class GitHubUpdater: ObservableObject {
     @Published var status: String = "点击检查 GitHub 最新版本"
     @Published var checking: Bool = false
     @Published var downloading: Bool = false
+    @Published var installing: Bool = false
     @Published var downloadProgress: Double = 0
     @Published var latestRelease: GitHubRelease? = nil
     @Published var hasUpdate: Bool = false
+
+    var isBusy: Bool { downloading || installing }
 
     private var didScheduleLaunchCheck = false
 
@@ -115,7 +128,7 @@ final class GitHubUpdater: ObservableObject {
     }
 
     func checkForUpdates(silent: Bool = false) {
-        guard !checking else { return }
+        guard !checking, !isBusy else { return }
         checking = true
         if !silent {
             status = "正在检查 GitHub Release..."
@@ -183,7 +196,7 @@ final class GitHubUpdater: ObservableObject {
     }
 
     func downloadAndInstall() {
-        guard let rel = latestRelease, !downloading else { return }
+        guard let rel = latestRelease, !isBusy else { return }
         guard let asset = rel.assets.first(where: { $0.name.lowercased().hasSuffix(".zip") && $0.name.lowercased().contains("macos") })
                 ?? rel.assets.first(where: { $0.name.lowercased().hasSuffix(".zip") }) else {
             if let url = URL(string: rel.htmlUrl) {
@@ -193,14 +206,16 @@ final class GitHubUpdater: ObservableObject {
         }
         guard let downloadURL = URL(string: asset.browserDownloadUrl) else { return }
         downloading = true
+        installing = false
         downloadProgress = 0
         status = "正在下载 \(asset.name)..."
 
         let delegate = UpdateDownloadDelegate(
             onProgress: { [weak self] ratio in
                 DispatchQueue.main.async {
-                    self?.downloadProgress = ratio
-                    self?.status = "正在下载 \(asset.name)（\(Int(ratio * 100))%）..."
+                    guard let self, self.downloading else { return }
+                    self.downloadProgress = ratio
+                    self.status = "正在下载 \(asset.name)（\(Int(ratio * 100))%）..."
                 }
             },
             onFinish: { [weak self] tempURL, err in
@@ -208,13 +223,17 @@ final class GitHubUpdater: ObservableObject {
                     guard let self else { return }
                     self.downloading = false
                     if let err {
+                        self.installing = false
                         self.status = "下载失败：\(err.localizedDescription)"
                         return
                     }
                     guard let tempURL else {
+                        self.installing = false
                         self.status = "下载失败：临时文件丢失"
                         return
                     }
+                    self.installing = true
+                    self.status = "下载完成，正在解压并准备重启..."
                     self.extractAndReplace(zipURL: tempURL, assetName: asset.name)
                 }
             }
@@ -224,61 +243,122 @@ final class GitHubUpdater: ObservableObject {
     }
 
     private func extractAndReplace(zipURL: URL, assetName: String) {
-        do {
+        let currentApp = Bundle.main.bundleURL
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let fm = FileManager.default
             let workDir = fm.temporaryDirectory.appendingPathComponent("whim-update-\(UUID().uuidString)")
-            try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
-            let zipPath = workDir.appendingPathComponent(assetName)
-            try fm.moveItem(at: zipURL, to: zipPath)
+            do {
+                try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+                let zipPath = workDir.appendingPathComponent(assetName)
+                try fm.moveItem(at: zipURL, to: zipPath)
 
-            let unzip = Process()
-            unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-            unzip.arguments = ["-xk", zipPath.path, workDir.path]
-            try unzip.run()
-            unzip.waitUntilExit()
+                let unzip = Process()
+                unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                unzip.arguments = ["-xk", zipPath.path, workDir.path]
+                try unzip.run()
+                unzip.waitUntilExit()
 
-            let newApp = workDir.appendingPathComponent("Whim.app")
-            guard fm.fileExists(atPath: newApp.path) else {
-                self.status = "解压完成，请在打开的文件夹中手动替换 Whim.app"
-                NSWorkspace.shared.open(workDir)
-                return
-            }
+                guard unzip.terminationStatus == 0 else {
+                    throw NSError(
+                        domain: "WhimUpdater",
+                        code: Int(unzip.terminationStatus),
+                        userInfo: [NSLocalizedDescriptionKey: "解压安装包失败（退出码 \(unzip.terminationStatus)）"]
+                    )
+                }
 
-            // Strip macOS Gatekeeper quarantine attribute so ad-hoc/unsigned personal builds launch cleanly.
-            let xattr = Process()
-            xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-            xattr.arguments = ["-dr", "com.apple.quarantine", newApp.path]
-            try? xattr.run()
-            xattr.waitUntilExit()
+                let newApp = workDir.appendingPathComponent("Whim.app")
+                guard fm.fileExists(atPath: newApp.path) else {
+                    DispatchQueue.main.async {
+                        self?.installing = false
+                        self?.status = "解压完成，请在打开的文件夹中手动替换 Whim.app"
+                        NSWorkspace.shared.open(workDir)
+                    }
+                    return
+                }
 
-            let currentApp = Bundle.main.bundleURL
-            if currentApp.pathExtension == "app" {
-                let backupApp = currentApp.deletingLastPathComponent().appendingPathComponent(".Whim.app.bak")
+                // Strip macOS Gatekeeper quarantine attribute so ad-hoc/unsigned personal builds launch cleanly.
+                let xattr = Process()
+                xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+                xattr.arguments = ["-dr", "com.apple.quarantine", newApp.path]
+                try? xattr.run()
+                xattr.waitUntilExit()
+
+                let parentDir = currentApp.deletingLastPathComponent()
+                let isTranslocated = currentApp.path.contains("/AppTranslocation/")
+                let canWriteTarget = currentApp.pathExtension == "app"
+                    && !isTranslocated
+                    && fm.isWritableFile(atPath: parentDir.path)
+
+                guard canWriteTarget else {
+                    DispatchQueue.main.async {
+                        self?.installing = false
+                        self?.status = currentApp.pathExtension == "app"
+                            ? "当前应用目录无写入权限，已打开新版本目录，请手动替换 Whim.app"
+                            : "新版本已下载，正在打开目录"
+                        NSWorkspace.shared.open(workDir)
+                    }
+                    return
+                }
+
+                let backupApp = parentDir.appendingPathComponent(".Whim.app.bak")
                 let script = """
-                sleep 1
-                rm -rf "\(backupApp.path)"
-                if mv "\(currentApp.path)" "\(backupApp.path)"; then
-                  if mv "\(newApp.path)" "\(currentApp.path)"; then
-                    rm -rf "\(backupApp.path)"
-                    xattr -dr com.apple.quarantine "\(currentApp.path)" 2>/dev/null || true
-                    open "\(currentApp.path)"
+                PID="$1"
+                CURRENT_APP="$2"
+                NEW_APP="$3"
+                BACKUP_APP="$4"
+                WORK_DIR="$5"
+
+                i=0
+                while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 75 ]; do
+                  sleep 0.2
+                  i=$((i + 1))
+                done
+
+                rm -rf "$BACKUP_APP"
+                if mv "$CURRENT_APP" "$BACKUP_APP"; then
+                  if mv "$NEW_APP" "$CURRENT_APP" || ditto "$NEW_APP" "$CURRENT_APP"; then
+                    rm -rf "$BACKUP_APP" "$WORK_DIR"
+                    xattr -dr com.apple.quarantine "$CURRENT_APP" 2>/dev/null || true
+                    open -n "$CURRENT_APP"
                   else
-                    mv "\(backupApp.path)" "\(currentApp.path)"
-                    open "\(currentApp.path)"
+                    mv "$BACKUP_APP" "$CURRENT_APP"
+                    open "$CURRENT_APP"
                   fi
+                else
+                  open "$CURRENT_APP"
                 fi
                 """
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-                proc.arguments = ["-c", script]
+                proc.arguments = ["-c", script, "whim-updater", "\(currentPID)", currentApp.path, newApp.path, backupApp.path, workDir.path]
                 try proc.run()
-                NSApp.terminate(nil)
-            } else {
-                self.status = "新版本已下载，正在打开目录"
-                NSWorkspace.shared.open(workDir)
+
+                DispatchQueue.main.async {
+                    self?.status = "正在安装并重启 Whim..."
+                    Self.terminateForRestart()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self?.installing = false
+                    self?.status = "安装失败：\(error.localizedDescription)"
+                }
             }
-        } catch {
-            self.status = "安装失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// Reliably exits the app even when a SwiftUI `.sheet` (AppKit attached modal sheet) is open,
+    /// because `NSApp.terminate(nil)` is silently blocked while an attached sheet is active.
+    private static func terminateForRestart() {
+        for window in NSApp.windows {
+            if let sheet = window.attachedSheet {
+                window.endSheet(sheet)
+            }
+        }
+        NSApp.terminate(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            exit(0)
         }
     }
 
@@ -334,6 +414,10 @@ struct AboutUpdateView: View {
                 if updater.downloading {
                     ProgressView(value: updater.downloadProgress)
                         .tint(FlomoPalette.accent(scheme))
+                } else if updater.installing {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(FlomoPalette.accent(scheme))
                 }
 
                 if let notes = updater.latestRelease?.body, !notes.isEmpty, updater.hasUpdate {
@@ -353,13 +437,16 @@ struct AboutUpdateView: View {
                 WhimSecondaryButton(title: updater.checking ? "检查中..." : "检查更新", compact: true) {
                     updater.checkForUpdates()
                 }
-                .disabled(updater.checking || updater.downloading)
+                .disabled(updater.checking || updater.isBusy)
 
                 if updater.hasUpdate {
-                    WhimPrimaryButton(title: updater.downloading ? "下载安装中..." : "一键更新并重启", compact: true) {
+                    WhimPrimaryButton(
+                        title: updater.downloading ? "下载中..." : (updater.installing ? "安装重启中..." : "一键更新并重启"),
+                        compact: true
+                    ) {
                         updater.downloadAndInstall()
                     }
-                    .disabled(updater.downloading)
+                    .disabled(updater.isBusy)
                 }
 
                 Spacer()

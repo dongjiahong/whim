@@ -4,6 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -167,11 +172,67 @@ fun WhimThemeProvider(
 ) {
     val colors = if (darkTheme) DarkFlomoColors else LightFlomoColors
     val typography = remember { createWhimTypography() }
-    CompositionLocalProvider(
-        LocalFlomoColors provides colors,
-        LocalWhimTypography provides typography,
-        content = content
-    )
+    val materialScheme = remember(darkTheme, colors) {
+        if (darkTheme) {
+            darkColorScheme(
+                primary = colors.accent,
+                onPrimary = Color.White,
+                secondary = colors.accent,
+                onSecondary = Color.White,
+                background = colors.canvas,
+                onBackground = colors.textPrimary,
+                surface = colors.card,
+                onSurface = colors.textPrimary,
+                surfaceVariant = colors.cardElevated,
+                onSurfaceVariant = colors.textSecondary,
+                surfaceContainerLowest = colors.canvas,
+                surfaceContainerLow = colors.card,
+                surfaceContainer = colors.cardElevated,
+                surfaceContainerHigh = colors.cardElevated,
+                surfaceContainerHighest = colors.cardElevated,
+                outline = colors.border,
+                outlineVariant = colors.border,
+                error = colors.danger,
+                onError = Color.White
+            )
+        } else {
+            lightColorScheme(
+                primary = colors.accent,
+                onPrimary = Color.White,
+                secondary = colors.accent,
+                onSecondary = Color.White,
+                background = colors.canvas,
+                onBackground = colors.textPrimary,
+                surface = colors.card,
+                onSurface = colors.textPrimary,
+                surfaceVariant = colors.cardElevated,
+                onSurfaceVariant = colors.textSecondary,
+                surfaceContainerLowest = colors.canvas,
+                surfaceContainerLow = colors.card,
+                surfaceContainer = colors.cardElevated,
+                surfaceContainerHigh = colors.cardElevated,
+                surfaceContainerHighest = colors.cardElevated,
+                outline = colors.border,
+                outlineVariant = colors.border,
+                error = colors.danger,
+                onError = Color.White
+            )
+        }
+    }
+    val selectionColors = remember(colors.accent) {
+        TextSelectionColors(
+            handleColor = colors.accent,
+            backgroundColor = colors.accent.copy(alpha = 0.28f)
+        )
+    }
+    MaterialTheme(colorScheme = materialScheme) {
+        CompositionLocalProvider(
+            LocalFlomoColors provides colors,
+            LocalWhimTypography provides typography,
+            LocalTextSelectionColors provides selectionColors,
+            content = content
+        )
+    }
 }
 
 @Composable

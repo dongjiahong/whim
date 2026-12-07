@@ -26,6 +26,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,6 +52,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -66,8 +68,12 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -83,7 +89,6 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalDrawerSheet
@@ -2187,6 +2192,110 @@ internal object MobileCardParseCache {
 }
 
 @Composable
+private fun WhimNoteActionMenu(
+    expanded: Boolean,
+    note: WhimNote,
+    onDismiss: () -> Unit,
+    onEdit: () -> Unit,
+    onOpenThread: () -> Unit,
+    onTogglePin: () -> Unit,
+    onToggleArchive: () -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val c = WhimTheme.colors
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(12.dp),
+        containerColor = c.cardElevated,
+        tonalElevation = 0.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(0.8.dp, c.border),
+        modifier = Modifier.widthIn(min = 160.dp, max = 188.dp)
+    ) {
+        Column(modifier = Modifier.padding(vertical = 2.dp)) {
+            WhimMenuActionRow(
+                icon = Icons.Rounded.Edit,
+                label = "编辑",
+                onClick = { onDismiss(); onEdit() }
+            )
+            WhimMenuActionRow(
+                icon = Icons.Rounded.ChatBubbleOutline,
+                label = if (note.replyCount > 0) "追记 (${note.replyCount})" else "添加追记",
+                onClick = { onDismiss(); onOpenThread() }
+            )
+            WhimMenuActionRow(
+                icon = Icons.Rounded.PushPin,
+                label = if (note.pinned) "取消置顶" else "置顶",
+                iconTint = if (note.pinned) c.accent else c.textSecondary,
+                textColor = if (note.pinned) c.accent else c.textPrimary,
+                onClick = { onDismiss(); onTogglePin() }
+            )
+            WhimMenuActionRow(
+                icon = if (note.archived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                label = if (note.archived) "取消归档" else "归档",
+                onClick = { onDismiss(); onToggleArchive() }
+            )
+            WhimMenuActionRow(
+                icon = Icons.Rounded.ContentCopy,
+                label = "复制内容",
+                onClick = { onDismiss(); onCopy() }
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .height(0.6.dp)
+                    .background(c.border)
+            )
+            WhimMenuActionRow(
+                icon = Icons.Rounded.DeleteOutline,
+                label = "删除",
+                iconTint = c.danger,
+                textColor = c.danger,
+                onClick = { onDismiss(); onDelete() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun WhimMenuActionRow(
+    icon: ImageVector,
+    label: String,
+    iconTint: Color = WhimTheme.colors.textSecondary,
+    textColor: Color = WhimTheme.colors.textPrimary,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = label,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Normal,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun FlomoMobileNoteCard(
     note: WhimNote,
     isTrash: Boolean = false,
@@ -2303,32 +2412,17 @@ private fun FlomoMobileNoteCard(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text("编辑") },
-                            onClick = { menuExpanded = false; onEdit() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (note.replyCount > 0) "追记 (${note.replyCount})" else "添加追记") },
-                            onClick = { menuExpanded = false; onOpenThread() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (note.pinned) "取消置顶" else "置顶") },
-                            onClick = { menuExpanded = false; onTogglePin() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (note.archived) "取消归档" else "归档") },
-                            onClick = { menuExpanded = false; onToggleArchive() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("复制内容") },
-                            onClick = { menuExpanded = false; onCopy() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("删除") },
-                            onClick = { menuExpanded = false; onDelete() }
-                        )
-                    }
+                    WhimNoteActionMenu(
+                        expanded = menuExpanded,
+                        note = note,
+                        onDismiss = { menuExpanded = false },
+                        onEdit = onEdit,
+                        onOpenThread = onOpenThread,
+                        onTogglePin = onTogglePin,
+                        onToggleArchive = onToggleArchive,
+                        onCopy = onCopy,
+                        onDelete = onDelete
+                    )
                 }
             }
         }
@@ -2816,25 +2910,31 @@ private fun MobileDeckCard(
             }
             if (isTop) {
                 Box {
-                    Icon(
-                        Icons.Rounded.MoreHoriz,
-                        contentDescription = "更多",
-                        tint = c.textMuted,
+                    Box(
                         modifier = Modifier
-                            .size(20.dp)
-                            .clickable { menuExpanded = true }
-                    )
-                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        DropdownMenuItem(text = { Text("编辑") }, onClick = { menuExpanded = false; onEdit(note) })
-                        DropdownMenuItem(
-                            text = { Text(if (hasReplies) "追记 (${note.replyCount})" else "添加追记") },
-                            onClick = { menuExpanded = false; onOpenThread(note) }
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .clickable { menuExpanded = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.MoreHoriz,
+                            contentDescription = "更多",
+                            tint = c.textMuted,
+                            modifier = Modifier.size(20.dp)
                         )
-                        DropdownMenuItem(text = { Text(if (note.pinned) "取消置顶" else "置顶") }, onClick = { menuExpanded = false; onTogglePin(note) })
-                        DropdownMenuItem(text = { Text(if (note.archived) "取消归档" else "归档") }, onClick = { menuExpanded = false; onToggleArchive(note) })
-                        DropdownMenuItem(text = { Text("复制内容") }, onClick = { menuExpanded = false; onCopy(note) })
-                        DropdownMenuItem(text = { Text("删除") }, onClick = { menuExpanded = false; onDelete(note) })
                     }
+                    WhimNoteActionMenu(
+                        expanded = menuExpanded,
+                        note = note,
+                        onDismiss = { menuExpanded = false },
+                        onEdit = { onEdit(note) },
+                        onOpenThread = { onOpenThread(note) },
+                        onTogglePin = { onTogglePin(note) },
+                        onToggleArchive = { onToggleArchive(note) },
+                        onCopy = { onCopy(note) },
+                        onDelete = { onDelete(note) }
+                    )
                 }
             }
         }

@@ -2,6 +2,7 @@ package sync
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -830,24 +831,73 @@ func (p *Peer) syncWithAddrInternal(ctx context.Context, addr, knownPeerID, remo
 		}
 	}
 
+	const blobWorkers = 4
 	missing, _ := p.store.MissingBlobs()
-	for _, hash := range missing {
-		data, mime, derr := p.downloadBlob(ctx, baseURL, hash, remoteCode)
-		if derr == nil && len(data) > 0 {
-			if _, _, _, serr := p.store.SaveBlob(data, mime); serr == nil {
-				blobsDown++
-			}
+	if len(missing) > 0 {
+		var downCount atomic.Int64
+		jobs := make(chan string, len(missing))
+		for _, h := range missing {
+			jobs <- h
 		}
+		close(jobs)
+		wCount := blobWorkers
+		if len(missing) < wCount {
+			wCount = len(missing)
+		}
+		var wg sync.WaitGroup
+		for i := 0; i < wCount; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for hash := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					data, mime, derr := p.downloadBlob(ctx, baseURL, hash, remoteCode)
+					if derr == nil && len(data) > 0 {
+						if _, _, _, serr := p.store.SaveBlob(data, mime); serr == nil {
+							downCount.Add(1)
+						}
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		blobsDown = int(downCount.Load())
 	}
 
-	for hash := range wantSet {
-		data, mime, rerr := p.store.ReadBlob(hash)
-		if rerr != nil {
-			continue
+	if len(wantSet) > 0 {
+		var upCount atomic.Int64
+		jobs := make(chan string, len(wantSet))
+		for hash := range wantSet {
+			jobs <- hash
 		}
-		if uerr := p.uploadBlob(ctx, baseURL, hash, data, mime, remoteCode); uerr == nil {
-			blobsUp++
+		close(jobs)
+		wCount := blobWorkers
+		if len(wantSet) < wCount {
+			wCount = len(wantSet)
 		}
+		var wg sync.WaitGroup
+		for i := 0; i < wCount; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for hash := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					data, mime, rerr := p.store.ReadBlob(hash)
+					if rerr != nil {
+						continue
+					}
+					if uerr := p.uploadBlob(ctx, baseURL, hash, data, mime, remoteCode); uerr == nil {
+						upCount.Add(1)
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		blobsUp = int(upCount.Load())
 	}
 
 	now := time.Now().UnixMilli()
@@ -1075,8 +1125,18 @@ func (p *Peer) handleExchange(w http.ResponseWriter, r *http.Request) {
 	if !p.verifyRequest(w, r) {
 		return
 	}
+	var bodyReader io.Reader = io.LimitReader(r.Body, 16*1024*1024)
+	if strings.Contains(strings.ToLower(r.Header.Get("Content-Encoding")), "gzip") {
+		gz, gerr := gzip.NewReader(bodyReader)
+		if gerr != nil {
+			http.Error(w, "bad gzip", http.StatusBadRequest)
+			return
+		}
+		defer gz.Close()
+		bodyReader = io.LimitReader(gz, 32*1024*1024)
+	}
 	var req model.SyncExchangeRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024*1024)).Decode(&req); err != nil {
+	if err := json.NewDecoder(bodyReader).Decode(&req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
@@ -1156,7 +1216,20 @@ func (p *Peer) handleExchange(w http.ResponseWriter, r *http.Request) {
 		NextAfterID: nextAfterID,
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
+	payload, merr := json.Marshal(resp)
+	if merr != nil {
+		http.Error(w, "encode error", http.StatusInternalServerError)
+		return
+	}
+	if len(payload) > 1024 && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Add("Vary", "Accept-Encoding")
+		gz := gzip.NewWriter(w)
+		_, _ = gz.Write(payload)
+		_ = gz.Close()
+		return
+	}
+	_, _ = w.Write(payload)
 }
 
 func (p *Peer) handleBlob(w http.ResponseWriter, r *http.Request) {

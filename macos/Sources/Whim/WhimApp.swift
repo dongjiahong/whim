@@ -72,7 +72,29 @@ struct ReviewReminder: Codable, Identifiable, Equatable {
 }
 
 @MainActor
+final class SyncLiveStatus: ObservableObject {
+    @Published var syncHealth: WhimSyncHealthStatus = .initial
+    @Published var isSyncing: Bool = false
+    @Published var isCheckingSyncHealth: Bool = false
+}
+
+@MainActor
 final class WhimStoreVM: ObservableObject {
+    let syncLive = SyncLiveStatus()
+
+    var syncHealth: WhimSyncHealthStatus {
+        get { syncLive.syncHealth }
+        set { syncLive.syncHealth = newValue }
+    }
+    var isSyncing: Bool {
+        get { syncLive.isSyncing }
+        set { syncLive.isSyncing = newValue }
+    }
+    var isCheckingSyncHealth: Bool {
+        get { syncLive.isCheckingSyncHealth }
+        set { syncLive.isCheckingSyncHealth = newValue }
+    }
+
     @Published var displayedNotes: [WhimNote] = []
     @Published var hasMore: Bool = false
     @Published var isLoadingMore: Bool = false
@@ -82,11 +104,8 @@ final class WhimStoreVM: ObservableObject {
     @Published var reviewDate: Date = Calendar.current.startOfDay(for: Date())
     @Published var pairCode: String = ""
     @Published var syncMessage: String = ""
-    @Published var isSyncing: Bool = false
     @Published var isScanningLAN: Bool = false
     @Published var isPairingDevice: Bool = false
-    @Published var isCheckingSyncHealth: Bool = false
-    @Published var syncHealth: WhimSyncHealthStatus = .initial
     @Published var peerStatuses: [WhimPeerSyncStatus] = []
     @Published var pairedPeers: [WhimSyncPeer] = []
     @Published var discoveredPeers: [WhimDiscoveredPeer] = []
@@ -134,6 +153,7 @@ final class WhimStoreVM: ObservableObject {
     @Published var lastDeletedNoteId: String? = nil
     private var undoDismissTask: DispatchWorkItem?
     private var searchDebounceTask: DispatchWorkItem?
+    private var syncDebounceTask: DispatchWorkItem?
     private var nextCursor: WhimNoteCursor? = nil
     private var filterRequestGen: Int = 0
     private let pageSize: Int = 50
@@ -457,47 +477,169 @@ final class WhimStoreVM: ObservableObject {
         applyFilter()
     }
 
+    func scheduleDebouncedSync(delay: TimeInterval = 0.3) {
+        syncDebounceTask?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            self?.syncNow()
+        }
+        syncDebounceTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: task)
+    }
+
     func createNote(content: String, attachments: [WhimAttachment]) {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
-        do {
-            _ = try CoreBridge.shared.createNote(content: trimmed, attachments: attachments)
-            reload()
-            syncNow()
-        } catch {
-            syncMessage = "保存失败: \(error.localizedDescription)"
+
+        // 0ms Optimistic UI insert for instant responsiveness
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let tempId = "__pending_" + UUID().uuidString
+        let optimistic = WhimNote(
+            id: tempId,
+            parentId: nil,
+            content: trimmed,
+            tags: nil,
+            attachments: attachments.isEmpty ? nil : attachments,
+            replyCount: 0,
+            pinned: false,
+            archived: false,
+            deleted: false,
+            createdAt: nowMs,
+            updatedAt: nowMs
+        )
+        let canPrepend = (activeTab == .all || (activeTab == .review && Calendar.current.isDateInToday(reviewDate))) && searchQuery.isEmpty && !hasQuickFilters
+        if canPrepend {
+            let insertIdx = displayedNotes.firstIndex(where: { !$0.pinned }) ?? displayedNotes.count
+            displayedNotes.insert(optimistic, at: insertIdx)
+        }
+        totalNoteCount += 1
+        let todayKey = dayFmt.string(from: Date())
+        dailyCounts[todayKey, default: 0] += 1
+
+        ioQueue.async { [weak self] in
+            do {
+                let created = try CoreBridge.shared.createNote(content: trimmed, attachments: attachments)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    if let idx = self.displayedNotes.firstIndex(where: { $0.id == tempId }) {
+                        self.displayedNotes[idx] = created
+                    } else if !canPrepend {
+                        self.applyFilter()
+                    }
+                    self.refreshMetadata()
+                    self.refreshTopPinnedNote()
+                    self.scheduleDebouncedSync()
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.displayedNotes.removeAll { $0.id == tempId }
+                    self.syncMessage = "保存失败: \(error.localizedDescription)"
+                    self.reload()
+                }
+            }
         }
     }
 
     func editNote(id: String, content: String, attachments: [WhimAttachment]) {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
-        do {
-            _ = try CoreBridge.shared.updateNote(id: id, content: trimmed, attachments: attachments)
-            reload()
-            syncNow()
-        } catch {
-            syncMessage = "更新失败: \(error.localizedDescription)"
+
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if let idx = displayedNotes.firstIndex(where: { $0.id == id }) {
+            let old = displayedNotes[idx]
+            displayedNotes[idx] = WhimNote(
+                id: old.id,
+                parentId: old.parentId,
+                content: trimmed,
+                tags: old.tags,
+                attachments: attachments.isEmpty ? nil : attachments,
+                replyCount: old.replyCount,
+                pinned: old.pinned,
+                archived: old.archived,
+                deleted: old.deleted,
+                createdAt: old.createdAt,
+                updatedAt: max(nowMs, old.updatedAt + 1)
+            )
+        }
+
+        ioQueue.async { [weak self] in
+            do {
+                let updated = try CoreBridge.shared.updateNote(id: id, content: trimmed, attachments: attachments)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    if let idx = self.displayedNotes.firstIndex(where: { $0.id == id }) {
+                        self.displayedNotes[idx] = updated
+                    }
+                    self.refreshMetadata()
+                    self.refreshTopPinnedNote()
+                    self.scheduleDebouncedSync()
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    self?.syncMessage = "更新失败: \(error.localizedDescription)"
+                    self?.reload()
+                }
+            }
         }
     }
 
     func togglePin(_ note: WhimNote) {
-        _ = try? CoreBridge.shared.updateNote(id: note.id, pinned: !note.pinned)
-        reload()
-        syncNow()
+        let nextPinned = !note.pinned
+        if let idx = displayedNotes.firstIndex(where: { $0.id == note.id }) {
+            let old = displayedNotes[idx]
+            let updated = WhimNote(
+                id: old.id,
+                parentId: old.parentId,
+                content: old.content,
+                tags: old.tags,
+                attachments: old.attachments,
+                replyCount: old.replyCount,
+                pinned: nextPinned,
+                archived: old.archived,
+                deleted: old.deleted,
+                createdAt: old.createdAt,
+                updatedAt: max(Int64(Date().timeIntervalSince1970 * 1000), old.updatedAt + 1)
+            )
+            displayedNotes[idx] = updated
+            displayedNotes.sort { lhs, rhs in
+                if lhs.pinned != rhs.pinned { return lhs.pinned && !rhs.pinned }
+                if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+                return lhs.id > rhs.id
+            }
+        }
+        ioQueue.async { [weak self] in
+            let updated = try? CoreBridge.shared.updateNote(id: note.id, pinned: nextPinned)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if let updated, let idx = self.displayedNotes.firstIndex(where: { $0.id == note.id }) {
+                    self.displayedNotes[idx] = updated
+                }
+                self.refreshTopPinnedNote()
+                self.scheduleDebouncedSync()
+            }
+        }
     }
 
     func toggleArchive(_ note: WhimNote) {
-        _ = try? CoreBridge.shared.updateNote(id: note.id, archived: !note.archived)
-        reload()
-        syncNow()
+        let nextArchived = !note.archived
+        if activeTab == .all || activeTab == .archived || { if case .tag = activeTab { return true }; return false }() {
+            displayedNotes.removeAll { $0.id == note.id }
+        }
+        ioQueue.async { [weak self] in
+            _ = try? CoreBridge.shared.updateNote(id: note.id, archived: nextArchived)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.refreshMetadata()
+                self.refreshTopPinnedNote()
+                self.scheduleDebouncedSync()
+            }
+        }
     }
 
     func deleteNote(_ note: WhimNote) {
-        _ = try? CoreBridge.shared.updateNote(id: note.id, deleted: true)
+        displayedNotes.removeAll { $0.id == note.id }
+        totalNoteCount = max(0, totalNoteCount - 1)
         repliesVersion += 1
-        reload()
-        syncNow()
         lastDeletedNoteId = note.id
         undoDismissTask?.cancel()
         let task = DispatchWorkItem { [weak self] in
@@ -505,15 +647,29 @@ final class WhimStoreVM: ObservableObject {
         }
         undoDismissTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: task)
+
+        ioQueue.async { [weak self] in
+            _ = try? CoreBridge.shared.updateNote(id: note.id, deleted: true)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.refreshMetadata()
+                self.refreshTopPinnedNote()
+                self.scheduleDebouncedSync()
+            }
+        }
     }
 
     func undoLastDelete() {
         guard let id = lastDeletedNoteId else { return }
         undoDismissTask?.cancel()
         lastDeletedNoteId = nil
-        _ = try? CoreBridge.shared.updateNote(id: id, deleted: false)
-        reload()
-        syncNow()
+        ioQueue.async { [weak self] in
+            _ = try? CoreBridge.shared.updateNote(id: id, deleted: false)
+            DispatchQueue.main.async { [weak self] in
+                self?.reload()
+                self?.scheduleDebouncedSync()
+            }
+        }
     }
 
     var hasQuickFilters: Bool {
@@ -533,19 +689,35 @@ final class WhimStoreVM: ObservableObject {
     }
 
     func restoreNote(_ note: WhimNote) {
-        _ = try? CoreBridge.shared.updateNote(id: note.id, deleted: false)
-        reload()
-        syncNow()
+        displayedNotes.removeAll { $0.id == note.id }
+        ioQueue.async { [weak self] in
+            _ = try? CoreBridge.shared.updateNote(id: note.id, deleted: false)
+            DispatchQueue.main.async { [weak self] in
+                self?.refreshMetadata()
+                self?.refreshTopPinnedNote()
+                self?.scheduleDebouncedSync()
+            }
+        }
     }
 
     func purgeNote(_ note: WhimNote) {
-        try? CoreBridge.shared.purgeNote(id: note.id)
-        reload()
+        displayedNotes.removeAll { $0.id == note.id }
+        ioQueue.async { [weak self] in
+            try? CoreBridge.shared.purgeNote(id: note.id)
+            DispatchQueue.main.async { [weak self] in
+                self?.refreshMetadata()
+            }
+        }
     }
 
     func emptyTrash() {
-        _ = try? CoreBridge.shared.purgeOldDeleted(olderThanDays: 0)
-        reload()
+        displayedNotes.removeAll()
+        ioQueue.async { [weak self] in
+            _ = try? CoreBridge.shared.purgeOldDeleted(olderThanDays: 0)
+            DispatchQueue.main.async { [weak self] in
+                self?.refreshMetadata()
+            }
+        }
     }
 
     func renameTag(oldPrefix: String, newPrefix: String) {
@@ -808,9 +980,13 @@ final class WhimStoreVM: ObservableObject {
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyyMMdd-HHmm"
         let outDir = downloads.appendingPathComponent("Whim-Export-\(fmt.string(from: Date()))")
-        if let res = try? CoreBridge.shared.exportMarkdown(outDir: outDir.path) {
-            syncMessage = "已导出 \(res.notesExported) 条到 \(outDir.lastPathComponent)"
-            NSWorkspace.shared.open(outDir)
+        ioQueue.async { [weak self] in
+            if let res = try? CoreBridge.shared.exportMarkdown(outDir: outDir.path) {
+                DispatchQueue.main.async { [weak self] in
+                    self?.syncMessage = "已导出 \(res.notesExported) 条到 \(outDir.lastPathComponent)"
+                    NSWorkspace.shared.open(outDir)
+                }
+            }
         }
     }
 
@@ -1478,6 +1654,7 @@ struct MainContentView: View {
     @State private var showEmptyTrashConfirm: Bool = false
     @State private var editingNoteId: String? = nil
     @State private var mainWindowPinned: Bool = false
+    @State private var showCommandPalette: Bool = false
     @FocusState private var searchFocused: Bool
 
     private var selectedHeatmapDay: String? {
@@ -1601,35 +1778,14 @@ struct MainContentView: View {
 
                         Spacer()
 
-                        Button {
-                            if vm.syncHealth.state == "unpaired" || vm.syncHealth.state == "wrong_code" {
+                        SidebarSyncPillView(
+                            syncLive: vm.syncLive,
+                            onOpenSyncSettings: {
                                 settingsInitialSection = .sync
                                 showSettingsSheet = true
-                            } else {
-                                vm.syncNow()
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(syncStatusDotColor)
-                                    .frame(width: 6.5, height: 6.5)
-                                Text(syncStatusLabel)
-                                    .font(.system(size: 11.5, weight: vm.syncHealth.connected ? .medium : .regular).monospacedDigit())
-                                    .foregroundColor(syncStatusTextColor)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(
-                                Capsule()
-                                    .fill(vm.syncHealth.connected ? FlomoPalette.accent(scheme).opacity(0.16) : FlomoPalette.border(scheme).opacity(0.7))
-                            )
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(WhimTactileButtonStyle(cornerRadius: 12))
-                        .whimClickable(cornerRadius: 12, hoverFill: false)
-                        .disabled(vm.isSyncing)
-                        .help(syncStatusTooltip)
+                            },
+                            onSyncNow: { vm.syncNow() }
+                        )
                     }
                 }
                 .padding(.horizontal, 16)
@@ -1680,7 +1836,7 @@ struct MainContentView: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 12))
                                 .foregroundColor(FlomoPalette.textMuted(scheme))
-                            TextField("⌘+K 搜索...", text: $vm.searchQuery)
+                            TextField("⌘F 搜索 · ⌘K 命令", text: $vm.searchQuery)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 12.5))
                                 .foregroundColor(FlomoPalette.textPrimary(scheme))
@@ -1721,18 +1877,9 @@ struct MainContentView: View {
                         .buttonStyle(WhimTactileButtonStyle(cornerRadius: 7))
                         .help(mainWindowPinned ? "取消主窗口置顶" : "主窗口置顶")
 
-                        Button {
+                        TopBarSyncButton(syncLive: vm.syncLive) {
                             vm.syncNow()
-                        } label: {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 12.5))
-                                .foregroundColor(vm.isSyncing ? FlomoPalette.accent(scheme) : FlomoPalette.textSecondary(scheme))
-                                .frame(width: 28, height: 28)
-                                .whimClickable(cornerRadius: 7, hoverFill: true)
                         }
-                        .buttonStyle(WhimTactileButtonStyle(cornerRadius: 7))
-                        .disabled(vm.isSyncing)
-                        .help("立即局域网同步")
 
                         Button(action: onOpenQuickCapture) {
                             Image(systemName: "square.and.pencil")
@@ -1938,9 +2085,32 @@ struct MainContentView: View {
                 .padding(.bottom, 18)
             }
 
-            // Hidden ⌘K Search & ⌘, Settings shortcuts
-            Button("") { searchFocused = true }
+            if showCommandPalette {
+                CommandPaletteOverlay(
+                    vm: vm,
+                    onOpenQuickCapture: onOpenQuickCapture,
+                    onOpenSettings: {
+                        settingsInitialSection = .general
+                        showSettingsSheet = true
+                    },
+                    onSelectNote: { note in
+                        vm.activeTab = .all
+                        vm.searchQuery = ""
+                        vm.applyFilter()
+                        editingNoteId = note.id
+                    },
+                    onDismiss: { showCommandPalette = false }
+                )
+                .zIndex(99)
+            }
+
+            // Hidden ⌘K Command Palette, ⌘F Inline Search, & ⌘, Settings shortcuts
+            Button("") { showCommandPalette.toggle() }
                 .keyboardShortcut("k", modifiers: .command)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+            Button("") { searchFocused = true }
+                .keyboardShortcut("f", modifiers: .command)
                 .opacity(0)
                 .frame(width: 0, height: 0)
             Button("") {
@@ -1992,6 +2162,7 @@ struct MainContentView: View {
         .sheet(isPresented: $showSettingsSheet) {
             SettingsModalView(
                 vm: vm,
+                syncLive: vm.syncLive,
                 themeModeRaw: $themeModeRaw,
                 initialSection: settingsInitialSection,
                 onApplyTheme: { mode in
@@ -3392,14 +3563,110 @@ final class QuickCapturePanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
+private struct SidebarSyncPillView: View {
+    @Environment(\.colorScheme) private var scheme
+    @ObservedObject var syncLive: SyncLiveStatus
+    let onOpenSyncSettings: () -> Void
+    let onSyncNow: () -> Void
+
+    private var dotColor: Color {
+        if syncLive.isSyncing || syncLive.isCheckingSyncHealth { return FlomoPalette.warning(scheme) }
+        if syncLive.syncHealth.connected { return FlomoPalette.success(scheme) }
+        if syncLive.syncHealth.state == "wrong_code" { return FlomoPalette.warning(scheme) }
+        return FlomoPalette.textMuted(scheme)
+    }
+
+    private var textColor: Color {
+        if syncLive.syncHealth.connected { return FlomoPalette.success(scheme) }
+        if syncLive.syncHealth.state == "wrong_code" { return FlomoPalette.warning(scheme) }
+        return FlomoPalette.textMuted(scheme)
+    }
+
+    private var label: String {
+        if syncLive.isSyncing { return "同步中" }
+        if syncLive.syncHealth.connected {
+            return syncLive.syncHealth.rttMs > 0 ? "已同步 · \(syncLive.syncHealth.rttMs)ms" : "已同步"
+        }
+        switch syncLive.syncHealth.state {
+        case "wrong_code": return "配对码错"
+        case "unpaired": return "未配对"
+        default: return "未连接"
+        }
+    }
+
+    private var tooltip: String {
+        if syncLive.isSyncing { return "正在进行双向同步与心跳探测..." }
+        if syncLive.syncHealth.connected {
+            let name = syncLive.syncHealth.peerName ?? "局域网设备"
+            return "实时心跳正常：\(name)（\(syncLive.syncHealth.onlinePeers) 台在线 · 延迟 \(syncLive.syncHealth.rttMs)ms）· 点击立即同步"
+        }
+        switch syncLive.syncHealth.state {
+        case "wrong_code": return "局域网设备配对码不匹配 · 点击打开同步设置"
+        case "unpaired": return "尚未配置配对码 · 点击打开同步设置"
+        default: return "当前无在线设备响应心跳 · 点击立即 Ping 检测并同步"
+        }
+    }
+
+    var body: some View {
+        Button {
+            if syncLive.syncHealth.state == "unpaired" || syncLive.syncHealth.state == "wrong_code" {
+                onOpenSyncSettings()
+            } else {
+                onSyncNow()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6.5, height: 6.5)
+                Text(label)
+                    .font(.system(size: 11.5, weight: syncLive.syncHealth.connected ? .medium : .regular).monospacedDigit())
+                    .foregroundColor(textColor)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(syncLive.syncHealth.connected ? FlomoPalette.accent(scheme).opacity(0.16) : FlomoPalette.border(scheme).opacity(0.7))
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(WhimTactileButtonStyle(cornerRadius: 12))
+        .whimClickable(cornerRadius: 12, hoverFill: false)
+        .disabled(syncLive.isSyncing)
+        .help(tooltip)
+    }
+}
+
+private struct TopBarSyncButton: View {
+    @Environment(\.colorScheme) private var scheme
+    @ObservedObject var syncLive: SyncLiveStatus
+    let onSyncNow: () -> Void
+
+    var body: some View {
+        Button(action: onSyncNow) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 12.5))
+                .foregroundColor(syncLive.isSyncing ? FlomoPalette.accent(scheme) : FlomoPalette.textSecondary(scheme))
+                .frame(width: 28, height: 28)
+                .whimClickable(cornerRadius: 7, hoverFill: true)
+        }
+        .buttonStyle(WhimTactileButtonStyle(cornerRadius: 7))
+        .disabled(syncLive.isSyncing)
+        .help("立即局域网同步")
+    }
+}
+
 struct FloatingQuickCaptureView: View {
     @Environment(\.colorScheme) private var scheme
     @ObservedObject var vm: WhimStoreVM
     let onTogglePin: (Bool) -> Void
     let onClose: () -> Void
 
+    private static let draftStorageKey = "whim.quickCapture.draft"
     @StateObject private var editor = InlineEditorController()
-    @State private var markdown: String = ""
+    @State private var markdown: String = UserDefaults.standard.string(forKey: "whim.quickCapture.draft") ?? ""
     @State private var attachments: [WhimAttachment] = []
     @State private var isPinned: Bool = false
     @State private var selectedTagIndex: Int = 0
@@ -3462,12 +3729,14 @@ struct FloatingQuickCaptureView: View {
                 }
                 InlineRichEditor(
                     controller: editor,
+                    initialMarkdown: markdown,
                     autoFocus: true,
                     isDark: scheme == .dark,
                     onTextChange: { md, atts in
                         markdown = md
                         attachments = atts
                         selectedTagIndex = 0
+                        UserDefaults.standard.set(md, forKey: Self.draftStorageKey)
                     },
                     onFocusChange: { _ in },
                     onSubmit: submit,
@@ -3574,6 +3843,7 @@ struct FloatingQuickCaptureView: View {
         editor.clear()
         markdown = ""
         attachments = []
+        UserDefaults.standard.removeObject(forKey: Self.draftStorageKey)
         if !isPinned {
             onClose()
         } else {
@@ -3707,6 +3977,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let savedTheme = AppThemeMode(rawValue: UserDefaults.standard.string(forKey: "whim.themeMode") ?? "system") ?? .system
         let rootView = StatusBarPopoverView(
             vm: vm,
+            syncLive: vm.syncLive,
             onNewNote: { [weak self] in
                 self?.closeStatusPopover()
                 self?.toggleQuickCapture()

@@ -114,8 +114,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -226,6 +228,7 @@ private val mobileTagStripRegex = Regex(
 private val mobileBlobRegex = Regex("!\\[[^\\]]*\\]\\(whim://blob/([a-fA-F0-9]{64})\\)")
 private val mobileOrderedListRegex = Regex("^(\\d+)\\. (.*)$")
 private val inlineMdTokenRegex = Regex("(\\*\\*[^*]+\\*\\*|~~[^~]+~~|`[^`]+`|\\*[^*]+\\*)")
+private val mobileUrlRegex = Regex("https?://[^\\s<>\"'\\)\\]）】」』，。、；：！？]+", RegexOption.IGNORE_CASE)
 
 private fun dayRangeMs(dayOffsetFromToday: Int): Pair<Long, Long> {
     val cal = Calendar.getInstance().apply {
@@ -348,6 +351,7 @@ private fun FlomoMobileApp(
     val c = WhimTheme.colors
     val t = WhimTheme.typography
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val listState = rememberLazyListState()
@@ -359,6 +363,10 @@ private fun FlomoMobileApp(
     var reviewOffsetDays by remember { mutableStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
+    var filterUntagged by remember { mutableStateOf(false) }
+    var filterWithImages by remember { mutableStateOf(false) }
+    var filterDateRangeDays by remember { mutableStateOf(0) }
+    val hasQuickFilters = filterUntagged || filterWithImages || filterDateRangeDays > 0
     var showSettingsScreen by remember { mutableStateOf(false) }
     var settingsFocusSection by remember { mutableStateOf(SettingsFocusSection.ALL) }
     var reviewReminders by remember { mutableStateOf(DailyReviewScheduler.getReminders(context)) }
@@ -371,6 +379,7 @@ private fun FlomoMobileApp(
     var isRenamingTag by remember { mutableStateOf(false) }
     var lastDeletedNoteId by remember { mutableStateOf<String?>(null) }
     var undoDismissJob by remember { mutableStateOf<Job?>(null) }
+    var syncDebounceJob by remember { mutableStateOf<Job?>(null) }
     var randomSeed by remember { mutableStateOf(0) }
 
     var stats by remember { mutableStateOf(WhimStats()) }
@@ -392,14 +401,37 @@ private fun FlomoMobileApp(
     var lastLoadedVersion by remember { mutableStateOf(-1L) }
     var foregroundSyncTrigger by remember { mutableStateOf(0) }
 
+    fun scheduleDebouncedSync() {
+        syncDebounceJob?.cancel()
+        syncDebounceJob = scope.launch {
+            delay(300L)
+            runCatching { WhimCoreBridge.syncOnce(timeoutSec = 3) }
+            SyncWorker.enqueueImmediate(context)
+        }
+    }
+
     fun buildFilterForTab(tab: MobileTab, cursor: WhimNoteCursor?): WhimListFilter? {
+        val rangeFromMs = if (filterDateRangeDays > 0) {
+            System.currentTimeMillis() - filterDateRangeDays.toLong() * 24L * 3600L * 1000L
+        } else 0L
         return when (tab) {
             MobileTab.All -> WhimListFilter(
                 query = searchQuery,
+                dateFromMs = rangeFromMs,
+                onlyUntagged = filterUntagged,
+                onlyWithImages = filterWithImages,
                 limit = pageSize,
                 cursor = cursor
             )
-            MobileTab.Archived -> WhimListFilter(query = searchQuery, onlyArchived = true, limit = pageSize, cursor = cursor)
+            MobileTab.Archived -> WhimListFilter(
+                query = searchQuery,
+                dateFromMs = rangeFromMs,
+                onlyArchived = true,
+                onlyUntagged = filterUntagged,
+                onlyWithImages = filterWithImages,
+                limit = pageSize,
+                cursor = cursor
+            )
             MobileTab.Trash -> WhimListFilter(query = searchQuery, onlyDeleted = true, limit = pageSize, cursor = cursor)
             MobileTab.Review -> {
                 val (fromMs, toMs) = dayRangeMs(reviewOffsetDays)
@@ -426,6 +458,8 @@ private fun FlomoMobileApp(
             is MobileTab.Tag -> WhimListFilter(
                 query = searchQuery,
                 tagPrefix = tab.path,
+                dateFromMs = rangeFromMs,
+                onlyWithImages = filterWithImages,
                 limit = pageSize,
                 cursor = cursor
             )
@@ -510,13 +544,19 @@ private fun FlomoMobileApp(
             if (target != null) {
                 val nextContent = toggleMarkdownTask(target.content, taskIdx)
                 if (nextContent != target.content) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val optimistic = target.copy(content = nextContent, updatedAt = System.currentTimeMillis())
+                    displayedNotes = displayedNotes.map { if (it.id == target.id) optimistic else it }
                     scope.launch {
-                        runCatching {
+                        val updated = runCatching {
                             WhimCoreBridge.updateNote(id = target.id, content = nextContent)
+                        }.getOrNull()
+                        if (updated != null) {
+                            displayedNotes = displayedNotes.map { if (it.id == target.id) updated else it }
+                        } else {
+                            reload()
                         }
-                        reload()
-                        runCatching { WhimCoreBridge.syncOnce(timeoutSec = 3) }
-                        SyncWorker.enqueueImmediate(context)
+                        scheduleDebouncedSync()
                     }
                 }
             }
@@ -587,7 +627,7 @@ private fun FlomoMobileApp(
         }
     }
 
-    LaunchedEffect(activeTab, reviewOffsetDays, searchQuery, randomSeed) {
+    LaunchedEffect(activeTab, reviewOffsetDays, searchQuery, randomSeed, filterUntagged, filterWithImages, filterDateRangeDays) {
         if (searchQuery.isNotEmpty()) {
             delay(180L)
         }
@@ -1122,6 +1162,52 @@ private fun FlomoMobileApp(
                     }
                 }
 
+                // macOS-parity quick filter pills on All / Archived / Tag feeds
+                if (activeTab == MobileTab.All || activeTab == MobileTab.Archived || activeTab is MobileTab.Tag) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (activeTab !is MobileTab.Tag) {
+                            MobileFilterPill("无标签", filterUntagged) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                filterUntagged = !filterUntagged
+                            }
+                        }
+                        MobileFilterPill("含图片", filterWithImages) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            filterWithImages = !filterWithImages
+                        }
+                        MobileFilterPill("近 7 天", filterDateRangeDays == 7) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            filterDateRangeDays = if (filterDateRangeDays == 7) 0 else 7
+                        }
+                        MobileFilterPill("近 30 天", filterDateRangeDays == 30) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            filterDateRangeDays = if (filterDateRangeDays == 30) 0 else 30
+                        }
+                        if (hasQuickFilters) {
+                            Text(
+                                "重置",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = c.tagText,
+                                modifier = Modifier
+                                    .clickable {
+                                        filterUntagged = false
+                                        filterWithImages = false
+                                        filterDateRangeDays = 0
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
 
                 // Trash banner with one-tap empty trash
                 if (activeTab == MobileTab.Trash) {
@@ -1370,51 +1456,64 @@ private fun FlomoMobileApp(
                                     onOpenThread = { threadNote = note },
                                     onEdit = { onEditNote(note) },
                                     onTogglePin = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val nextPinned = !note.pinned
+                                        displayedNotes = displayedNotes
+                                            .map { if (it.id == note.id) it.copy(pinned = nextPinned) else it }
+                                            .sortedWith(compareByDescending<WhimNote> { it.pinned }.thenByDescending { it.createdAt }.thenByDescending { it.id })
                                         scope.launch {
-                                            WhimCoreBridge.updateNote(note.id, pinned = !note.pinned)
-                                            reload()
-                                            runCatching { WhimCoreBridge.syncOnce(timeoutSec = 3) }
-                                            SyncWorker.enqueueImmediate(context)
+                                            runCatching { WhimCoreBridge.updateNote(note.id, pinned = nextPinned) }
+                                            scheduleDebouncedSync()
                                         }
                                     },
                                     onToggleArchive = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val nextArchived = !note.archived
+                                        if (activeTab == MobileTab.All || activeTab == MobileTab.Archived || activeTab is MobileTab.Tag) {
+                                            displayedNotes = displayedNotes.filterNot { it.id == note.id }
+                                        }
                                         scope.launch {
-                                            WhimCoreBridge.updateNote(note.id, archived = !note.archived)
-                                            reload()
-                                            runCatching { WhimCoreBridge.syncOnce(timeoutSec = 3) }
-                                            SyncWorker.enqueueImmediate(context)
+                                            runCatching { WhimCoreBridge.updateNote(note.id, archived = nextArchived) }
+                                            refreshMetadata()
+                                            scheduleDebouncedSync()
                                         }
                                     },
                                     onCopy = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         cm.setPrimaryClip(ClipData.newPlainText("whim", note.content))
+                                        Toast.makeText(context, "已复制笔记内容", Toast.LENGTH_SHORT).show()
                                     },
                                     onRestore = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        displayedNotes = displayedNotes.filterNot { it.id == note.id }
                                         scope.launch {
-                                            WhimCoreBridge.updateNote(note.id, deleted = false)
-                                            reload()
-                                            runCatching { WhimCoreBridge.syncOnce(timeoutSec = 3) }
-                                            SyncWorker.enqueueImmediate(context)
+                                            runCatching { WhimCoreBridge.updateNote(note.id, deleted = false) }
+                                            refreshMetadata()
+                                            scheduleDebouncedSync()
                                         }
                                     },
                                     onPurge = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        displayedNotes = displayedNotes.filterNot { it.id == note.id }
                                         scope.launch {
                                             runCatching { WhimCoreBridge.purgeNote(note.id) }
-                                            reload()
+                                            refreshMetadata()
                                         }
                                     },
                                     onDelete = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        displayedNotes = displayedNotes.filterNot { it.id == note.id }
+                                        lastDeletedNoteId = note.id
+                                        undoDismissJob?.cancel()
+                                        undoDismissJob = scope.launch {
+                                            delay(6000L)
+                                            lastDeletedNoteId = null
+                                        }
                                         scope.launch {
-                                            WhimCoreBridge.updateNote(note.id, deleted = true)
-                                            reload()
-                                            lastDeletedNoteId = note.id
-                                            undoDismissJob?.cancel()
-                                            undoDismissJob = scope.launch {
-                                                delay(6000L)
-                                                lastDeletedNoteId = null
-                                            }
-                                            runCatching { WhimCoreBridge.syncOnce(timeoutSec = 3) }
-                                            SyncWorker.enqueueImmediate(context)
+                                            runCatching { WhimCoreBridge.updateNote(note.id, deleted = true) }
+                                            refreshMetadata()
+                                            scheduleDebouncedSync()
                                         }
                                     }
                                 )
@@ -3250,9 +3349,31 @@ private fun MobileCardDeck(
 }
 
 @Composable
+private fun MobileFilterPill(title: String, active: Boolean, onClick: () -> Unit) {
+    val c = WhimTheme.colors
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (active) c.accent else c.card)
+            .border(0.8.dp, if (active) Color.Transparent else c.border, CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = title,
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (active) Color.White else c.textSecondary
+        )
+    }
+}
+
+@Composable
 internal fun MobileMarkdownChunksView(chunks: List<MobileMdChunk>) {
     val c = WhimTheme.colors
     val t = WhimTheme.typography
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         chunks.forEach { chunk ->
@@ -3272,10 +3393,35 @@ internal fun MobileMarkdownChunksView(chunks: List<MobileMdChunk>) {
                             .background(c.canvas)
                             .border(0.8.dp, c.border, RoundedCornerShape(7.dp))
                             .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        if (chunk.lang.isNotEmpty()) {
-                            Text(chunk.lang, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = c.textMuted)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = chunk.lang.ifEmpty { "code" },
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = c.textMuted
+                            )
+                            Text(
+                                text = "复制",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = c.tagText,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(c.tagBg)
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("code", chunk.code))
+                                        Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
                         }
                         Text(
                             text = chunk.code,
@@ -3291,7 +3437,7 @@ internal fun MobileMarkdownChunksView(chunks: List<MobileMdChunk>) {
     }
 }
 
-private fun AnnotatedString.Builder.appendHighlightedPlain(text: String, query: String) {
+private fun AnnotatedString.Builder.appendHighlightedTextOnly(text: String, query: String) {
     if (query.isEmpty() || text.isEmpty()) {
         append(text)
         return
@@ -3309,6 +3455,37 @@ private fun AnnotatedString.Builder.appendHighlightedPlain(text: String, query: 
             append(text.substring(hit, hit + query.length))
         }
         start = hit + query.length
+    }
+}
+
+private fun AnnotatedString.Builder.appendHighlightedPlain(text: String, query: String) {
+    if (text.isEmpty() || (!text.contains("http://", ignoreCase = true) && !text.contains("https://", ignoreCase = true))) {
+        appendHighlightedTextOnly(text, query)
+        return
+    }
+    var idx = 0
+    for (m in mobileUrlRegex.findAll(text)) {
+        if (m.range.first > idx) {
+            appendHighlightedTextOnly(text.substring(idx, m.range.first), query)
+        }
+        val url = m.value
+        withLink(
+            LinkAnnotation.Url(
+                url = url,
+                styles = TextLinkStyles(
+                    style = SpanStyle(
+                        color = Color(0xFF5B9BFF),
+                        textDecoration = TextDecoration.Underline
+                    )
+                )
+            )
+        ) {
+            appendHighlightedTextOnly(url, query)
+        }
+        idx = m.range.last + 1
+    }
+    if (idx < text.length) {
+        appendHighlightedTextOnly(text.substring(idx), query)
     }
 }
 

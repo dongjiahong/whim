@@ -4,6 +4,7 @@ import SwiftUI
 struct StatusBarPopoverView: View {
     @Environment(\.colorScheme) private var scheme
     @ObservedObject var vm: WhimStoreVM
+    @ObservedObject var syncLive: SyncLiveStatus
     let onNewNote: () -> Void
     let onOpenMainWindow: () -> Void
     let onSelectTag: (String) -> Void
@@ -127,7 +128,7 @@ struct StatusBarPopoverView: View {
                 StatusBarMenuRow(
                     icon: "square.and.pencil",
                     title: "新建闪念",
-                    shortcut: "⌘⇧J",
+                    shortcut: GlobalHotKeyManager.shared.displayShortcut,
                     action: onNewNote
                 )
                 StatusBarMenuRow(

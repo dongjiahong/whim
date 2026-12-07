@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 private final class MarkdownBlockBox: NSObject {
@@ -31,6 +32,11 @@ private enum MarkdownRenderCache {
     private static let inlineTagRegex = try! NSRegularExpression(
         pattern: #"(^|[\s(\[{（【「『，。、；：！？,.;:!?])(#([^\s#,.;:!?，。、；：！？)\]}）】」』]+))"#,
         options: [.anchorsMatchLines]
+    )
+
+    private static let inlineURLRegex = try! NSRegularExpression(
+        pattern: #"https?://[^\s<>\"'\)\]）】」』，。、；：！？]+"#,
+        options: [.caseInsensitive]
     )
 
     static func chunks(for text: String, scheme: ColorScheme, highlightQuery: String, taskOffset: Int) -> [MarkdownChunk] {
@@ -143,8 +149,29 @@ private enum MarkdownRenderCache {
             attr.strikethroughStyle = .single
         }
         applyInlineTags(to: &attr, scheme: scheme)
+        applyInlineURLs(to: &attr, scheme: scheme)
         applySearchHighlight(to: &attr, query: highlightQuery, scheme: scheme)
         return attr
+    }
+
+    private static func applyInlineURLs(to attr: inout AttributedString, scheme: ColorScheme) {
+        let plain = String(attr.characters)
+        guard plain.contains("http://") || plain.contains("https://") else { return }
+        let ns = plain as NSString
+        let matches = inlineURLRegex.matches(in: plain, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return }
+        let linkColor = FlomoPalette.tagText(scheme)
+        for m in matches {
+            let raw = ns.substring(with: m.range)
+            guard let url = URL(string: raw),
+                  let swiftRange = Range(m.range, in: plain),
+                  let attrRange = Range(swiftRange, in: attr) else { continue }
+            if attr[attrRange].link == nil {
+                attr[attrRange].link = url
+                attr[attrRange].foregroundColor = linkColor
+                attr[attrRange].underlineStyle = .single
+            }
+        }
     }
 
     private static func buildChunks(text: String, scheme: ColorScheme, highlightQuery: String, taskOffset: Int) -> [MarkdownChunk] {
@@ -361,33 +388,68 @@ struct MarkdownBlockView: View, Equatable {
                             return .systemAction
                         })
                 case .codeBlock(_, let lang, let code):
-                    VStack(alignment: .leading, spacing: 4) {
-                        if !lang.isEmpty {
-                            Text(lang)
-                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                .foregroundColor(FlomoPalette.textMuted(scheme))
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            Text(code)
-                                .font(.system(size: 12.5, design: .monospaced))
-                                .foregroundColor(FlomoPalette.textPrimary(scheme))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(FlomoPalette.canvas(scheme))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(FlomoPalette.border(scheme), lineWidth: 0.8)
-                    )
+                    MarkdownCodeBlockCard(lang: lang, code: code)
                 }
             }
         }
+    }
+}
+
+private struct MarkdownCodeBlockCard: View {
+    @Environment(\.colorScheme) private var scheme
+    let lang: String
+    let code: String
+    @State private var copied: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(lang.isEmpty ? "code" : lang)
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(FlomoPalette.textMuted(scheme))
+                Spacer()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(code, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        copied = false
+                    }
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10, weight: .medium))
+                        Text(copied ? "已复制" : "复制")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundColor(copied ? FlomoPalette.accent(scheme) : FlomoPalette.textMuted(scheme))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(copied ? FlomoPalette.accentSoft(scheme) : FlomoPalette.card(scheme).opacity(0.7))
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundColor(FlomoPalette.textPrimary(scheme))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(FlomoPalette.canvas(scheme))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(FlomoPalette.border(scheme), lineWidth: 0.8)
+        )
     }
 }

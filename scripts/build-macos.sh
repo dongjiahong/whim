@@ -34,6 +34,7 @@ swiftc -O -whole-module-optimization -parse-as-library \
   "$MAC_DIR/Sources/Whim/Updater.swift" \
   "$MAC_DIR/Sources/Whim/SettingsView.swift" \
   "$MAC_DIR/Sources/Whim/HotKeyManager.swift" \
+  "$MAC_DIR/Sources/Whim/CommandPaletteView.swift" \
   "$MAC_DIR/Sources/Whim/StatusBarPopoverView.swift" \
   "$MAC_DIR/Sources/Whim/WhimApp.swift" \
   -o "$APP/Contents/MacOS/Whim"

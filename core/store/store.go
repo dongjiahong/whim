@@ -29,6 +29,8 @@ type Store struct {
 	dataDir         string
 	blobsDir        string
 	ftsTrigramReady bool
+	blobMu          sync.RWMutex
+	blobPathCache   map[string]string
 }
 
 // Open initializes or opens the SQLite database under dataDir/whim.sqlite3.
@@ -42,7 +44,10 @@ func Open(dataDir string) (*Store, error) {
 	}
 
 	dbPath := filepath.Join(dataDir, "whim.sqlite3")
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", dbPath)
+	dsn := fmt.Sprintf(
+		"file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)&_pragma=mmap_size(67108864)",
+		dbPath,
+	)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -50,9 +55,10 @@ func Open(dataDir string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 
 	s := &Store{
-		db:       db,
-		dataDir:  dataDir,
-		blobsDir: blobsDir,
+		db:            db,
+		dataDir:       dataDir,
+		blobsDir:      blobsDir,
+		blobPathCache: make(map[string]string),
 	}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
@@ -217,18 +223,42 @@ func (s *Store) SaveBlob(data []byte, mime string) (string, string, int64, error
 			return "", "", 0, err
 		}
 	}
+	s.cacheBlobPath(hash, path)
 	return hash, path, int64(len(data)), nil
 }
 
-// BlobPathWithMIME locates an existing blob file directly via its MIME extension (O(1) stat),
+func (s *Store) cachedBlobPath(hash string) (string, bool) {
+	s.blobMu.RLock()
+	p, ok := s.blobPathCache[hash]
+	s.blobMu.RUnlock()
+	return p, ok
+}
+
+func (s *Store) cacheBlobPath(hash, path string) {
+	s.blobMu.Lock()
+	s.blobPathCache[hash] = path
+	s.blobMu.Unlock()
+}
+
+func (s *Store) evictBlobPath(hash string) {
+	s.blobMu.Lock()
+	delete(s.blobPathCache, hash)
+	s.blobMu.Unlock()
+}
+
+// BlobPathWithMIME locates an existing blob file directly via in-memory cache or its MIME extension (O(1) stat),
 // falling back to BlobPath only if the expected extension does not exist.
 func (s *Store) BlobPathWithMIME(hash, mime string) (string, bool) {
 	if len(hash) != 64 {
 		return "", false
 	}
+	if p, ok := s.cachedBlobPath(hash); ok {
+		return p, true
+	}
 	if mime != "" {
 		candidate := filepath.Join(s.blobsDir, hash+extFromMIME(mime))
 		if _, err := os.Stat(candidate); err == nil {
+			s.cacheBlobPath(hash, candidate)
 			return candidate, true
 		}
 	}
@@ -240,14 +270,19 @@ func (s *Store) BlobPath(hash string) (string, bool) {
 	if len(hash) != 64 {
 		return "", false
 	}
+	if p, ok := s.cachedBlobPath(hash); ok {
+		return p, true
+	}
 	for _, ext := range []string{".png", ".jpg", ".webp", ".gif", ".heic", ".jpeg", ".bin", ""} {
 		candidate := filepath.Join(s.blobsDir, hash+ext)
 		if _, err := os.Stat(candidate); err == nil {
+			s.cacheBlobPath(hash, candidate)
 			return candidate, true
 		}
 	}
 	matches, err := filepath.Glob(filepath.Join(s.blobsDir, hash+".*"))
 	if err == nil && len(matches) > 0 {
+		s.cacheBlobPath(hash, matches[0])
 		return matches[0], true
 	}
 	return "", false
@@ -401,6 +436,7 @@ func (s *Store) CleanupOrphanBlobs(minAgeSec int, dryRun bool) (*model.StorageCl
 			if rerr := os.Remove(filepath.Join(s.blobsDir, name)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 				continue
 			}
+			s.evictBlobPath(hash)
 		}
 		res.RemovedFiles++
 		res.FreedBytes += info.Size()
@@ -706,7 +742,7 @@ func (s *Store) ListNotesPage(f model.ListFilter) (*model.NotePage, error) {
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		if !f.OnlyDeleted && s.ftsTrigramReady && utf8.RuneCountInString(q) >= 3 {
-			where = append(where, "EXISTS (SELECT 1 FROM notes_fts f WHERE f.note_id = n.id AND f.content MATCH ?)")
+			where = append(where, "n.id IN (SELECT note_id FROM notes_fts WHERE content MATCH ?)")
 			args = append(args, quoteFTSPhrase(q))
 		} else {
 			where = append(where, "n.content LIKE ?")
@@ -873,7 +909,7 @@ func (s *Store) ListRandomNotes(query string, limit int) ([]model.Note, error) {
 	where = append(where, "deleted = 0", "archived = 0", "parent_id = ''")
 	if q := strings.TrimSpace(query); q != "" {
 		if s.ftsTrigramReady && utf8.RuneCountInString(q) >= 3 {
-			where = append(where, "EXISTS (SELECT 1 FROM notes_fts f WHERE f.note_id = notes.id AND f.content MATCH ?)")
+			where = append(where, "id IN (SELECT note_id FROM notes_fts WHERE content MATCH ?)")
 			args = append(args, quoteFTSPhrase(q))
 		} else {
 			where = append(where, "content LIKE ?")

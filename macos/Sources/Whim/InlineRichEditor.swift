@@ -564,45 +564,112 @@ final class WhimNSTextView: NSTextView {
         ensureCaretVisible()
     }
 
+    private static let imageIOQueue = DispatchQueue(label: "whim.editor.image.io", qos: .userInitiated)
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if extractDraggedImageURLs(from: sender.draggingPasteboard).isEmpty {
+            return super.draggingEntered(sender)
+        }
+        return .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = extractDraggedImageURLs(from: sender.draggingPasteboard)
+        guard !urls.isEmpty else { return super.performDragOperation(sender) }
+        insertImageFilesAsync(urls)
+        return true
+    }
+
+    private func extractDraggedImageURLs(from pb: NSPasteboard) -> [URL] {
+        guard let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] else {
+            return []
+        }
+        let allowed = Set(["png", "jpg", "jpeg", "webp", "gif", "heic"])
+        return urls.filter { allowed.contains($0.pathExtension.lowercased()) }
+    }
+
+    func insertImageFilesAsync(_ urls: [URL]) {
+        Self.imageIOQueue.async { [weak self] in
+            for url in urls {
+                guard let raw = try? Data(contentsOf: url),
+                      let img = NSImage(data: raw) else { continue }
+                let ext = url.pathExtension.lowercased()
+                let mime: String
+                let payload: Data
+                if ext == "jpg" || ext == "jpeg" {
+                    mime = "image/jpeg"
+                    payload = raw
+                } else if ext == "png" || ext == "webp" || ext == "gif" {
+                    mime = ext == "png" ? "image/png" : (ext == "webp" ? "image/webp" : "image/gif")
+                    payload = raw
+                } else if let tiff = img.tiffRepresentation,
+                          let rep = NSBitmapImageRep(data: tiff),
+                          let png = rep.representation(using: .png, properties: [:]) {
+                    mime = "image/png"
+                    payload = png
+                } else {
+                    continue
+                }
+                guard let saved = try? CoreBridge.shared.saveBlob(data: payload, mime: mime) else { continue }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.insertInlineImage(
+                        sha256: saved.sha256,
+                        mime: saved.mime,
+                        sizeBytes: saved.sizeBytes,
+                        localPath: saved.localPath,
+                        image: img
+                    )
+                    self.onInsertBlob?(WhimAttachment(
+                        sha256: saved.sha256,
+                        mime: saved.mime,
+                        sizeBytes: saved.sizeBytes,
+                        localPath: saved.localPath
+                    ))
+                    self.onContentChanged?()
+                }
+            }
+        }
+    }
+
     @discardableResult
     func tryPasteClipboardImage() -> Bool {
         let pb = NSPasteboard.general
-        var pngData: Data? = pb.data(forType: .png)
-        if pngData == nil, let tiff = pb.data(forType: .tiff),
-           let rep = NSBitmapImageRep(data: tiff) {
-            pngData = rep.representation(using: .png, properties: [:])
-        }
-        if pngData == nil,
-           let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           let first = urls.first,
-           ["png", "jpg", "jpeg", "webp", "gif", "heic"].contains(first.pathExtension.lowercased()),
-           let raw = try? Data(contentsOf: first),
-           let img = NSImage(data: raw),
-           let tiff = img.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff) {
-            pngData = rep.representation(using: .png, properties: [:])
-        }
-        guard let data = pngData, let img = NSImage(data: data) else {
+        let pngDirect = pb.data(forType: .png)
+        let tiffDirect = pngDirect == nil ? pb.data(forType: .tiff) : nil
+        let fileURLs = (pngDirect == nil && tiffDirect == nil) ? extractDraggedImageURLs(from: pb) : []
+        guard pngDirect != nil || tiffDirect != nil || !fileURLs.isEmpty else {
             return false
         }
-        guard let saved = try? CoreBridge.shared.saveBlob(data: data, mime: "image/png") else {
-            return false
+        if !fileURLs.isEmpty {
+            insertImageFilesAsync(fileURLs)
+            return true
         }
-        insertInlineImage(
-            sha256: saved.sha256,
-            mime: saved.mime,
-            sizeBytes: saved.sizeBytes,
-            localPath: saved.localPath,
-            image: img
-        )
-        let att = WhimAttachment(
-            sha256: saved.sha256,
-            mime: saved.mime,
-            sizeBytes: saved.sizeBytes,
-            localPath: saved.localPath
-        )
-        onInsertBlob?(att)
-        onContentChanged?()
+        Self.imageIOQueue.async { [weak self] in
+            var encoded: Data? = pngDirect
+            if encoded == nil, let tiff = tiffDirect, let rep = NSBitmapImageRep(data: tiff) {
+                encoded = rep.representation(using: .png, properties: [:])
+            }
+            guard let data = encoded, let img = NSImage(data: data),
+                  let saved = try? CoreBridge.shared.saveBlob(data: data, mime: "image/png") else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.insertInlineImage(
+                    sha256: saved.sha256,
+                    mime: saved.mime,
+                    sizeBytes: saved.sizeBytes,
+                    localPath: saved.localPath,
+                    image: img
+                )
+                self.onInsertBlob?(WhimAttachment(
+                    sha256: saved.sha256,
+                    mime: saved.mime,
+                    sizeBytes: saved.sizeBytes,
+                    localPath: saved.localPath
+                ))
+                self.onContentChanged?()
+            }
+        }
         return true
     }
 
@@ -773,22 +840,7 @@ final class InlineEditorController: ObservableObject {
         panel.allowedContentTypes = [.png, .jpeg, .webP, .gif, .heic]
         panel.prompt = "插入图片"
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls {
-            guard let raw = try? Data(contentsOf: url),
-                  let img = NSImage(data: raw),
-                  let tiff = img.tiffRepresentation,
-                  let rep = NSBitmapImageRep(data: tiff),
-                  let png = rep.representation(using: .png, properties: [:]),
-                  let saved = try? CoreBridge.shared.saveBlob(data: png, mime: "image/png") else { continue }
-            textView?.insertInlineImage(
-                sha256: saved.sha256,
-                mime: saved.mime,
-                sizeBytes: saved.sizeBytes,
-                localPath: saved.localPath,
-                image: img
-            )
-            textView?.onContentChanged?()
-        }
+        textView?.insertImageFilesAsync(panel.urls)
     }
 
     func insertSnippet(_ s: String) { textView?.insertPlainTextAtCursor(s) }
@@ -851,6 +903,7 @@ struct InlineRichEditor: NSViewRepresentable {
         tv.drawsBackground = false
         tv.isRichText = true
         tv.importsGraphics = false
+        tv.registerForDraggedTypes([.fileURL, .png, .tiff])
         tv.allowsUndo = true
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.isAutomaticDashSubstitutionEnabled = false

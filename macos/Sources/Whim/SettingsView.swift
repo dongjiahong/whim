@@ -72,6 +72,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 struct SettingsModalView: View {
     @Environment(\.colorScheme) private var scheme
     @ObservedObject var vm: WhimStoreVM
+    @ObservedObject var syncLive: SyncLiveStatus
     @Binding var themeModeRaw: String
     var initialSection: SettingsSection = .general
     let onApplyTheme: (AppThemeMode) -> Void
@@ -96,6 +97,7 @@ struct SettingsModalView: View {
     @State private var storageCleanupMsg: String = ""
     @State private var isCleaningStorage: Bool = false
     @State private var storageLoaded: Bool = false
+    @State private var selectedHotKeyPreset: GlobalHotKeyPreset = GlobalHotKeyManager.shared.currentPreset
     @ObservedObject private var updater = GitHubUpdater.shared
 
     private var themeMode: AppThemeMode {
@@ -705,22 +707,67 @@ struct SettingsModalView: View {
     // MARK: - Shortcuts
 
     private var shortcutsTab: some View {
-        settingsCard {
-            VStack(spacing: 0) {
-                shortcutRow("新建悬浮输入窗（全局）", keys: ["⌘", "⇧", "J"])
-                rowDivider
-                shortcutRow("发布笔记", keys: ["⌘", "↩"])
-                rowDivider
-                shortcutRow("换行", keys: ["↩"])
-                rowDivider
-                shortcutRow("光标处粘贴内联图片", keys: ["⌘", "V"])
-                rowDivider
-                shortcutRow("搜索笔记与标签", keys: ["⌘", "K"])
-                rowDivider
-                shortcutRow("打开偏好设置", keys: ["⌘", ","])
-                rowDivider
-                shortcutRow("关闭未固定浮窗", keys: ["Esc"])
+        VStack(spacing: 16) {
+            settingsCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("全局速记快捷键")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(FlomoPalette.textPrimary(scheme))
+                        Text("在任意桌面或全屏应用上方瞬间呼出悬浮输入框，切换后立即生效")
+                            .font(.system(size: 12))
+                            .foregroundColor(FlomoPalette.textSecondary(scheme))
+                    }
+
+                    HStack(spacing: 8) {
+                        ForEach(GlobalHotKeyPreset.allCases) { preset in
+                            let active = selectedHotKeyPreset == preset
+                            Button {
+                                selectedHotKeyPreset = preset
+                                GlobalHotKeyManager.shared.applyPreset(preset)
+                            } label: {
+                                Text(preset.label)
+                                    .font(.system(size: 12.5, weight: active ? .semibold : .medium, design: .monospaced))
+                                    .foregroundColor(active ? .white : FlomoPalette.textPrimary(scheme))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(active ? FlomoPalette.accent(scheme) : FlomoPalette.canvas(scheme))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .stroke(active ? Color.clear : FlomoPalette.borderStrong(scheme), lineWidth: 1)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(WhimTactileButtonStyle(cornerRadius: 8))
+                        }
+                        Spacer()
+                    }
+                }
             }
+
+            settingsCard {
+                VStack(spacing: 0) {
+                    shortcutRow("新建悬浮输入窗（全局）", keys: [selectedHotKeyPreset.label])
+                    rowDivider
+                    shortcutRow("打开命令面板（跳标签 / 搜笔记 / 执行命令）", keys: ["⌘", "K"])
+                    rowDivider
+                    shortcutRow("页内快速搜索", keys: ["⌘", "F"])
+                    rowDivider
+                    shortcutRow("发布笔记", keys: ["⌘", "↩"])
+                    rowDivider
+                    shortcutRow("光标处粘贴或拖入内联图片", keys: ["⌘", "V"])
+                    rowDivider
+                    shortcutRow("打开偏好设置", keys: ["⌘", ","])
+                    rowDivider
+                    shortcutRow("关闭未固定浮窗（自动保留草稿）", keys: ["Esc"])
+                }
+            }
+        }
+        .onAppear {
+            selectedHotKeyPreset = GlobalHotKeyManager.shared.currentPreset
         }
     }
 

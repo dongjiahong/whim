@@ -63,6 +63,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -1908,6 +1909,13 @@ internal object MobileImageBoundsCache {
 @Immutable
 internal sealed class MobileMdChunk {
     data class RichText(val text: AnnotatedString) : MobileMdChunk()
+    data class TaskItem(
+        val noteId: String,
+        val indentLevel: Int,
+        val taskIndex: Int,
+        val done: Boolean,
+        val text: AnnotatedString
+    ) : MobileMdChunk()
     data class CodeBlock(val lang: String, val code: String) : MobileMdChunk()
 }
 
@@ -2086,6 +2094,24 @@ internal object MobileCardParseCache {
                 else -> "▪"
             }
 
+            if (trimmed.startsWith("- [ ] ") || trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ")) {
+                flushText()
+                val done = !trimmed.startsWith("- [ ] ")
+                val thisTaskIndex = taskCounter[0]++
+                val taskText = AnnotatedString.Builder().apply {
+                    withStyle(
+                        SpanStyle(
+                            color = if (done) secondary else primary,
+                            textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None
+                        )
+                    ) {
+                        appendInlineMarkdown(trimmed.drop(6), codeBg, codeFg, highlightQuery)
+                    }
+                }.toAnnotatedString()
+                out.add(MobileMdChunk.TaskItem(noteId, level, thisTaskIndex, done, taskText))
+                continue
+            }
+
             startNewLine()
             when {
                 trimmed.isEmpty() -> Unit
@@ -2112,28 +2138,6 @@ internal object MobileCardParseCache {
                 trimmed.startsWith("# ") -> {
                     textBuilder.withStyle(SpanStyle(color = primary, fontSize = 18.5.sp, fontWeight = FontWeight.Bold)) {
                         appendInlineMarkdown(trimmed.drop(2), codeBg, codeFg, highlightQuery)
-                    }
-                }
-                trimmed.startsWith("- [ ] ") || trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ") -> {
-                    val done = !trimmed.startsWith("- [ ] ")
-                    val thisTaskIndex = taskCounter[0]++
-                    if (indentStr.isNotEmpty()) textBuilder.append(indentStr)
-                    textBuilder.withLink(
-                        LinkAnnotation.Clickable(
-                            tag = "whim_task_${noteId}_$thisTaskIndex",
-                            styles = TextLinkStyles(style = SpanStyle(color = if (done) accent else muted)),
-                            linkInteractionListener = { MobileTaskDispatch.onToggle?.invoke(noteId, thisTaskIndex) }
-                        )
-                    ) {
-                        append(if (done) "☑ " else "☐ ")
-                    }
-                    textBuilder.withStyle(
-                        SpanStyle(
-                            color = if (done) secondary else primary,
-                            textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None
-                        )
-                    ) {
-                        appendInlineMarkdown(trimmed.drop(6), codeBg, codeFg, highlightQuery)
                     }
                 }
                 trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
@@ -3384,6 +3388,56 @@ internal fun MobileMarkdownChunksView(chunks: List<MobileMdChunk>) {
                         style = t.body,
                         color = c.textPrimary
                     )
+                }
+                is MobileMdChunk.TaskItem -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = (chunk.indentLevel * 18).dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    MobileTaskDispatch.onToggle?.invoke(chunk.noteId, chunk.taskIndex)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (chunk.done) c.accent else Color.Transparent)
+                                    .border(
+                                        width = if (chunk.done) 0.dp else 1.5.dp,
+                                        color = if (chunk.done) Color.Transparent else c.textMuted.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(5.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (chunk.done) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = "已完成",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = chunk.text,
+                            style = t.body,
+                            color = if (chunk.done) c.textSecondary.copy(alpha = 0.65f) else c.textPrimary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(top = 1.dp)
+                        )
+                    }
                 }
                 is MobileMdChunk.CodeBlock -> {
                     Column(

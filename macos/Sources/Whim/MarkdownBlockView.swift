@@ -8,11 +8,13 @@ private final class MarkdownBlockBox: NSObject {
 
 enum MarkdownChunk: Identifiable, Equatable {
     case richText(id: Int, attributed: AttributedString)
+    case taskItem(id: Int, indentLevel: Int, taskIndex: Int, done: Bool, attributed: AttributedString)
     case codeBlock(id: Int, lang: String, code: String)
 
     var id: Int {
         switch self {
         case .richText(let id, _): return id
+        case .taskItem(let id, _, _, _, _): return id
         case .codeBlock(let id, _, _): return id
         }
     }
@@ -250,19 +252,19 @@ private enum MarkdownRenderCache {
             } else if trimmed.hasPrefix("# ") {
                 appendLine(inlineAttributed(String(trimmed.dropFirst(2)), size: 18, weight: .bold, color: primary, scheme: scheme, highlightQuery: highlightQuery))
             } else if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
+                flushTextBuffer()
                 let done = !trimmed.hasPrefix("- [ ] ")
                 let currentTaskIdx = taskIdx
                 taskIdx += 1
-                var row = AttributedString(indentStr)
-                var box = AttributedString(done ? "☑ " : "☐ ")
-                box.font = .system(size: 14.5)
-                box.foregroundColor = done ? accent : muted
-                if let url = URL(string: "whim-task://toggle/\(currentTaskIdx)") {
-                    box.link = url
-                }
-                row.append(box)
-                row.append(inlineAttributed(String(trimmed.dropFirst(6)), color: done ? secondary : primary, scheme: scheme, highlightQuery: highlightQuery, strikethrough: done))
-                appendLine(row)
+                let bodyAttr = inlineAttributed(
+                    String(trimmed.dropFirst(6)),
+                    color: done ? secondary : primary,
+                    scheme: scheme,
+                    highlightQuery: highlightQuery,
+                    strikethrough: done
+                )
+                out.append(.taskItem(id: chunkId, indentLevel: level, taskIndex: currentTaskIdx, done: done, attributed: bodyAttr))
+                chunkId += 1
             } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
                 var row = AttributedString("\(indentStr)\(bulletSymbol(for: level)) ")
                 row.font = .system(size: 14, weight: .bold)
@@ -378,20 +380,105 @@ struct MarkdownBlockView: View, Equatable {
                                 }
                                 return .handled
                             }
-                            if url.scheme == "whim-task" {
-                                let rawIdx = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                                if let idx = Int(rawIdx) {
-                                    onToggleTask?(idx)
-                                }
-                                return .handled
-                            }
                             return .systemAction
                         })
+                case .taskItem(_, let indentLevel, let taskIndex, let done, let attr):
+                    MarkdownTaskRow(
+                        indentLevel: indentLevel,
+                        done: done,
+                        attributed: attr,
+                        interactive: onToggleTask != nil,
+                        onToggle: { onToggleTask?(taskIndex) },
+                        onTapTag: onTapTag
+                    )
                 case .codeBlock(_, let lang, let code):
                     MarkdownCodeBlockCard(lang: lang, code: code)
                 }
             }
         }
+    }
+}
+
+private struct MarkdownTaskRow: View {
+    @Environment(\.colorScheme) private var scheme
+    let indentLevel: Int
+    let done: Bool
+    let attributed: AttributedString
+    let interactive: Bool
+    let onToggle: () -> Void
+    let onTapTag: ((String) -> Void)?
+
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Button {
+                guard interactive else { return }
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.72)) {
+                    onToggle()
+                }
+            } label: {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                        .fill(
+                            done
+                                ? FlomoPalette.accent(scheme)
+                                : (isHovered && interactive ? FlomoPalette.accentSoft(scheme) : Color.clear)
+                        )
+                        .frame(width: 16, height: 16)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .stroke(
+                                    done || (isHovered && interactive)
+                                        ? FlomoPalette.accent(scheme)
+                                        : FlomoPalette.textMuted(scheme).opacity(0.65),
+                                    lineWidth: done ? 0 : 1.4
+                                )
+                        )
+                    if done {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!interactive)
+            .offset(y: 2)
+            .onHover { hovering in
+                isHovered = hovering
+                if interactive {
+                    if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+                }
+            }
+            .onDisappear {
+                if isHovered && interactive {
+                    isHovered = false
+                    NSCursor.pop()
+                }
+            }
+
+            Text(attributed)
+                .lineSpacing(5)
+                .fixedSize(horizontal: false, vertical: true)
+                .opacity(done ? 0.62 : 1.0)
+                .textSelection(.enabled)
+                .environment(\.openURL, OpenURLAction { url in
+                    if url.scheme == "whim-tag" {
+                        let rawPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                        let decoded = rawPath.removingPercentEncoding ?? rawPath
+                        if !decoded.isEmpty {
+                            onTapTag?(decoded)
+                        }
+                        return .handled
+                    }
+                    return .systemAction
+                })
+        }
+        .padding(.leading, CGFloat(indentLevel * 18))
     }
 }
 

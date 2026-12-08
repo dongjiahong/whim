@@ -82,11 +82,21 @@ func main() {
 func handleRPC(eng *engine.Engine, req rpcRequest) rpcResponse {
 	switch req.Method {
 	case "initialize":
+		protocolVersion := "2025-03-26"
+		var p struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) == nil {
+			switch p.ProtocolVersion {
+			case "2024-11-05", "2025-03-26", "2025-06-18":
+				protocolVersion = p.ProtocolVersion
+			}
+		}
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"protocolVersion": "2024-11-05",
+				"protocolVersion": protocolVersion,
 				"capabilities": map[string]any{
 					"tools": map[string]any{},
 				},
@@ -130,11 +140,26 @@ func handleRPC(eng *engine.Engine, req rpcRequest) rpcResponse {
 	}
 }
 
+func toolAnnotations(readOnly, destructive, idempotent bool) map[string]any {
+	return map[string]any{
+		"readOnlyHint":    readOnly,
+		"destructiveHint": destructive,
+		"idempotentHint":  idempotent,
+		"openWorldHint":   false,
+	}
+}
+
 func toolDefinitions() []map[string]any {
+	readOnly := toolAnnotations(true, false, true)
+	nonDestructiveAppend := toolAnnotations(false, false, false)
+	nonDestructiveIdempotent := toolAnnotations(false, false, true)
+	destructiveIdempotent := toolAnnotations(false, true, true)
+
 	return []map[string]any{
 		{
 			"name":        "whim_list_notes",
 			"description": "List Whim flash notes by optional date range (YYYY-MM-DD), multi-level tag prefix, excluded tag prefixes (e.g. 'AI' to omit prior AI summaries), or archive status.",
+			"annotations": readOnly,
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -152,6 +177,7 @@ func toolDefinitions() []map[string]any {
 		{
 			"name":        "whim_get_note",
 			"description": "Fetch a single Whim note by ID, optionally including its chronological thread replies (追记).",
+			"annotations": readOnly,
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -164,6 +190,7 @@ func toolDefinitions() []map[string]any {
 		{
 			"name":        "whim_search_notes",
 			"description": "Search Whim notes by keyword across note content and tags, with optional tag prefix exclusions.",
+			"annotations": readOnly,
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -178,11 +205,13 @@ func toolDefinitions() []map[string]any {
 		{
 			"name":        "whim_list_tags",
 			"description": "Return the hierarchical multi-level tag tree with note counts.",
+			"annotations": readOnly,
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
 			"name":        "whim_create_note",
 			"description": "Create a new Whim note (e.g., to save an AI weekly review or synthesized insight with #AI/心得/每周总结).",
+			"annotations": nonDestructiveAppend,
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -194,6 +223,7 @@ func toolDefinitions() []map[string]any {
 		{
 			"name":        "whim_update_note",
 			"description": "Update an existing Whim note's Markdown content, pinned status, or archived status by ID.",
+			"annotations": destructiveIdempotent,
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -208,6 +238,7 @@ func toolDefinitions() []map[string]any {
 		{
 			"name":        "whim_list_replies",
 			"description": "List all thread replies (追记) attached to a parent note in chronological order.",
+			"annotations": readOnly,
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -219,6 +250,7 @@ func toolDefinitions() []map[string]any {
 		{
 			"name":        "whim_add_reply",
 			"description": "Append a new thread reply (追记) to an existing Whim note.",
+			"annotations": nonDestructiveAppend,
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -231,6 +263,7 @@ func toolDefinitions() []map[string]any {
 		{
 			"name":        "whim_update_tags",
 			"description": "Add or remove multi-level tags on an existing note by ID.",
+			"annotations": nonDestructiveIdempotent,
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -244,6 +277,7 @@ func toolDefinitions() []map[string]any {
 		{
 			"name":        "whim_export_markdown",
 			"description": "Export matching Whim notes and attached images to daily Markdown files.",
+			"annotations": nonDestructiveIdempotent,
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

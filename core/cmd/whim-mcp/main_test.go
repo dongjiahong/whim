@@ -162,4 +162,39 @@ func TestToolsListCount(t *testing.T) {
 	if len(tools) != 10 {
 		t.Fatalf("expected 10 MCP tools, got %d", len(tools))
 	}
+
+	want := map[string]struct {
+		readOnly    bool
+		destructive bool
+		idempotent  bool
+	}{
+		"whim_list_notes":      {readOnly: true, destructive: false, idempotent: true},
+		"whim_get_note":        {readOnly: true, destructive: false, idempotent: true},
+		"whim_search_notes":    {readOnly: true, destructive: false, idempotent: true},
+		"whim_list_tags":       {readOnly: true, destructive: false, idempotent: true},
+		"whim_list_replies":    {readOnly: true, destructive: false, idempotent: true},
+		"whim_create_note":     {readOnly: false, destructive: false, idempotent: false},
+		"whim_add_reply":       {readOnly: false, destructive: false, idempotent: false},
+		"whim_update_tags":     {readOnly: false, destructive: false, idempotent: true},
+		"whim_export_markdown": {readOnly: false, destructive: false, idempotent: true},
+		"whim_update_note":     {readOnly: false, destructive: true, idempotent: true},
+	}
+
+	for _, tool := range tools {
+		name, _ := tool["name"].(string)
+		exp, ok := want[name]
+		if !ok {
+			t.Fatalf("unexpected tool in list: %s", name)
+		}
+		ann, ok := tool["annotations"].(map[string]any)
+		if !ok {
+			t.Fatalf("tool %s missing annotations", name)
+		}
+		if ann["readOnlyHint"] != exp.readOnly ||
+			ann["destructiveHint"] != exp.destructive ||
+			ann["idempotentHint"] != exp.idempotent ||
+			ann["openWorldHint"] != false {
+			t.Fatalf("tool %s unexpected annotations: %+v", name, ann)
+		}
+	}
 }

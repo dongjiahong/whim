@@ -373,3 +373,46 @@ func WhimGetLocalAddr() *C.char {
 	}
 	return okString(addr)
 }
+
+//export WhimGetCloudSyncConfig
+func WhimGetCloudSyncConfig() *C.char {
+	res, err := mobile.GetCloudSyncConfig()
+	if err != nil {
+		return errJSON(err)
+	}
+	return okJSON(res)
+}
+
+//export WhimSaveCloudSyncConfig
+func WhimSaveCloudSyncConfig(configJSON *C.char) *C.char {
+	res, err := mobile.SaveCloudSyncConfig(C.GoString(configJSON))
+	if err != nil {
+		return errJSON(err)
+	}
+	return okJSON(res)
+}
+
+//export WhimTestCloudSync
+func WhimTestCloudSync(configJSON *C.char) *C.char {
+	if err := mobile.TestCloudSync(C.GoString(configJSON)); err != nil {
+		return errJSON(err)
+	}
+	return okString("ok")
+}
+
+//export WhimSyncCloudNow
+func WhimSyncCloudNow(timeoutSec C.int) *C.char {
+	res, err := mobile.SyncCloudNow(int(timeoutSec))
+	if err != nil {
+		return errJSON(err)
+	}
+	return okJSON(res)
+}
+
+//export WhimFlushBeforeSleep
+func WhimFlushBeforeSleep(timeoutSec C.int) *C.char {
+	if err := mobile.FlushBeforeSleep(int(timeoutSec)); err != nil {
+		return errJSON(err)
+	}
+	return okString("flushed")
+}

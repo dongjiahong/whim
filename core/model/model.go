@@ -216,6 +216,36 @@ type LivePeerStatus struct {
 	Message     string `json:"message,omitempty"`
 }
 
+// CloudSyncConfig holds optional Cloudflare R2 / S3-compatible incremental cloud sync settings.
+type CloudSyncConfig struct {
+	Enabled            bool   `json:"enabled"`
+	Endpoint           string `json:"endpoint"`
+	Bucket             string `json:"bucket"`
+	Region             string `json:"region"`
+	Prefix             string `json:"prefix"`
+	AccessKeyID        string `json:"access_key_id"`
+	SecretAccessKey    string `json:"secret_access_key"`
+	EncryptionKey      string `json:"encryption_key,omitempty"`
+	AutoFallback       bool   `json:"auto_fallback"`
+	IntervalSec        int    `json:"interval_sec"`
+	HasSecretAccessKey bool   `json:"has_secret_access_key,omitempty"`
+	HasEncryptionKey   bool   `json:"has_encryption_key,omitempty"`
+}
+
+// CloudSyncStatus reports the current state of Cloudflare R2 incremental cloud sync.
+type CloudSyncStatus struct {
+	Enabled         bool   `json:"enabled"`
+	Configured      bool   `json:"configured"`
+	Encrypted       bool   `json:"encrypted"`
+	Syncing         bool   `json:"syncing"`
+	LastSyncAt      int64  `json:"last_sync_at"`
+	LastMode        string `json:"last_mode,omitempty"`
+	LastError       string `json:"last_error,omitempty"`
+	NotesMerged     int    `json:"notes_merged,omitempty"`
+	BlobsDownloaded int    `json:"blobs_downloaded,omitempty"`
+	BlobsUploaded   int    `json:"blobs_uploaded,omitempty"`
+}
+
 // SyncHealthStatus summarizes real-time verified sync connection state for the UI indicator.
 type SyncHealthStatus struct {
 	State        string           `json:"state"` // "connected" | "offline" | "unpaired" | "wrong_code"
@@ -228,6 +258,7 @@ type SyncHealthStatus struct {
 	PeerName     string           `json:"peer_name,omitempty"`
 	ErrorMessage string           `json:"error_message,omitempty"`
 	Peers        []LivePeerStatus `json:"peers,omitempty"`
+	Cloud        *CloudSyncStatus `json:"cloud,omitempty"`
 }
 
 // StorageCleanupResult reports orphan image blobs inspected or removed during cleanup.

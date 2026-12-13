@@ -125,6 +125,38 @@ data class WhimLivePeerStatus(
 
 @Immutable
 @Serializable
+data class WhimCloudSyncConfig(
+    val enabled: Boolean = false,
+    val endpoint: String = "",
+    val bucket: String = "",
+    val region: String = "auto",
+    val prefix: String = "whim",
+    @SerialName("access_key_id") val accessKeyId: String = "",
+    @SerialName("secret_access_key") val secretAccessKey: String = "",
+    @SerialName("encryption_key") val encryptionKey: String = "",
+    @SerialName("auto_fallback") val autoFallback: Boolean = true,
+    @SerialName("interval_sec") val intervalSec: Int = 300,
+    @SerialName("has_secret_access_key") val hasSecretAccessKey: Boolean = false,
+    @SerialName("has_encryption_key") val hasEncryptionKey: Boolean = false
+)
+
+@Immutable
+@Serializable
+data class WhimCloudSyncStatus(
+    val enabled: Boolean = false,
+    val configured: Boolean = false,
+    val encrypted: Boolean = false,
+    val syncing: Boolean = false,
+    @SerialName("last_sync_at") val lastSyncAt: Long = 0,
+    @SerialName("last_mode") val lastMode: String = "",
+    @SerialName("last_error") val lastError: String = "",
+    @SerialName("notes_merged") val notesMerged: Int = 0,
+    @SerialName("blobs_downloaded") val blobsDownloaded: Int = 0,
+    @SerialName("blobs_uploaded") val blobsUploaded: Int = 0
+)
+
+@Immutable
+@Serializable
 data class WhimSyncHealthStatus(
     val state: String = "offline",
     val connected: Boolean = false,
@@ -135,7 +167,8 @@ data class WhimSyncHealthStatus(
     @SerialName("last_sync_at") val lastSyncAt: Long = 0,
     @SerialName("peer_name") val peerName: String = "",
     @SerialName("error_message") val errorMessage: String = "",
-    val peers: List<WhimLivePeerStatus> = emptyList()
+    val peers: List<WhimLivePeerStatus> = emptyList(),
+    val cloud: WhimCloudSyncStatus? = null
 )
 
 @Immutable

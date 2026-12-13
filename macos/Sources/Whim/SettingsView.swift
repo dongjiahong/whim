@@ -38,6 +38,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case review = "每日提醒"
     case shortcuts = "快捷键"
     case sync = "局域网同步"
+    case cloudSync = "云端同步"
     case mcp = "MCP / 导出"
     case about = "关于与更新"
 
@@ -49,6 +50,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .review: return "bell.badge"
         case .shortcuts: return "command"
         case .sync: return "arrow.triangle.2.circlepath"
+        case .cloudSync: return "icloud.and.arrow.up"
         case .mcp: return "chevron.left.forwardslash.chevron.right"
         case .about: return "info.circle"
         }
@@ -60,13 +62,14 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .review: return "设置多个定时复盘与总结闹钟，不错过每一次沉淀"
         case .shortcuts: return "全局速记与高效编辑快捷键参考"
         case .sync: return "同 Wi-Fi 下零配置 P2P 双向加密同步"
+        case .cloudSync: return "Cloudflare R2 / S3 增量云同步，局域网离线时自动兜底"
         case .mcp: return "连接 AI 助手或按需导出标准 Markdown 文件"
         case .about: return "版本信息与 GitHub Release 在线更新"
         }
     }
 
     static let preferenceGroup: [SettingsSection] = [.general, .review, .shortcuts]
-    static let dataGroup: [SettingsSection] = [.sync, .mcp, .about]
+    static let dataGroup: [SettingsSection] = [.sync, .cloudSync, .mcp, .about]
 }
 
 struct SettingsModalView: View {
@@ -98,6 +101,12 @@ struct SettingsModalView: View {
     @State private var isCleaningStorage: Bool = false
     @State private var storageLoaded: Bool = false
     @State private var selectedHotKeyPreset: GlobalHotKeyPreset = GlobalHotKeyManager.shared.currentPreset
+    @State private var cloudDraft: WhimCloudSyncConfig = .empty
+    @State private var cloudDraftLoaded: Bool = false
+    @State private var showCloudSecret: Bool = false
+    @State private var showCloudPassphrase: Bool = false
+    @State private var copiedCloudJSON: Bool = false
+    @State private var cloudImportStatus: String = ""
     @ObservedObject private var updater = GitHubUpdater.shared
 
     private var themeMode: AppThemeMode {
@@ -219,6 +228,7 @@ struct SettingsModalView: View {
                         case .review: reviewTab
                         case .shortcuts: shortcutsTab
                         case .sync: syncTab
+                        case .cloudSync: cloudSyncTab
                         case .mcp: mcpTab
                         case .about: aboutTab
                         }
@@ -1170,6 +1180,320 @@ struct SettingsModalView: View {
             vm.refreshSyncState()
             vm.scanLANPeers()
             vm.refreshSyncHealth(activeProbe: true)
+        }
+    }
+
+    // MARK: - Cloud Sync (Cloudflare R2 / S3)
+
+    private var cloudSyncTab: some View {
+        let cloudStatus = vm.syncHealth.cloud
+        return VStack(spacing: 16) {
+            // Card 1: Enable & Status Overview
+            settingsCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "icloud.and.arrow.up")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(FlomoPalette.accent(scheme))
+                        Text("Cloudflare R2 / S3 增量云同步")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(FlomoPalette.textPrimary(scheme))
+                        Spacer()
+                        Toggle("", isOn: $cloudDraft.enabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .tint(FlomoPalette.accent(scheme))
+                    }
+
+                    Text("采用局域网优先策略：同 Wi-Fi 下毫秒级直连；当设备离线、切换外网或合盖休眠前，自动通过 R2 增量同步笔记与图片，不覆盖整库。")
+                        .font(.system(size: 12))
+                        .foregroundColor(FlomoPalette.textSecondary(scheme))
+
+                    if let status = cloudStatus {
+                        if !status.lastError.isEmpty {
+                            HStack(alignment: .top, spacing: 6) {
+                                Circle()
+                                    .fill(Color(hex: 0xEF4444))
+                                    .frame(width: 7, height: 7)
+                                    .padding(.top, 4)
+                                Text("上次失败：\(status.lastError)")
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(Color(hex: 0xEF4444))
+                                    .textSelection(.enabled)
+                            }
+                        } else if status.lastSyncAt > 0 {
+                            let dt = Date(timeIntervalSince1970: TimeInterval(status.lastSyncAt) / 1000.0)
+                            let fmt: DateFormatter = {
+                                let f = DateFormatter()
+                                f.dateFormat = "MM-dd HH:mm:ss"
+                                return f
+                            }()
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(Color(hex: 0x34D399))
+                                    .frame(width: 7, height: 7)
+                                Text("最近云同步：\(fmt.string(from: dt))" + (status.encrypted ? " · 端到端加密" : ""))
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(FlomoPalette.accent(scheme))
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !vm.cloudSyncError.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                        .foregroundColor(Color(hex: 0xEF4444))
+                    Text(vm.cloudSyncError)
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(hex: 0xEF4444))
+                        .textSelection(.enabled)
+                    Spacer()
+                }
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color(hex: 0xEF4444).opacity(0.12))
+                )
+            } else if !vm.cloudSyncMessage.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundColor(FlomoPalette.accent(scheme))
+                    Text(vm.cloudSyncMessage)
+                        .font(.system(size: 12))
+                        .foregroundColor(FlomoPalette.accent(scheme))
+                    Spacer()
+                }
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(FlomoPalette.accentSoft(scheme))
+                )
+            }
+
+            // Card 2: R2 Connection Settings
+            settingsCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    cloudInputField(
+                        title: "Endpoint（S3 API 地址）",
+                        placeholder: "https://<account_id>.r2.cloudflarestorage.com",
+                        text: $cloudDraft.endpoint
+                    )
+
+                    HStack(spacing: 12) {
+                        cloudInputField(
+                            title: "Bucket（存储桶名）",
+                            placeholder: "例如 todo 或 whim",
+                            text: $cloudDraft.bucket
+                        )
+                        cloudInputField(
+                            title: "路径前缀（复用同桶隔离用）",
+                            placeholder: "whim",
+                            text: $cloudDraft.prefix
+                        )
+                        .frame(width: 170)
+                    }
+
+                    cloudInputField(
+                        title: "Access Key ID",
+                        placeholder: "Cloudflare R2 API 令牌 Access Key ID",
+                        text: $cloudDraft.accessKeyId
+                    )
+
+                    cloudSecretField(
+                        title: "Secret Access Key",
+                        placeholder: cloudDraft.hasSecretAccessKey ? "已保存（留空则保持不变）" : "输入 Secret Access Key",
+                        text: $cloudDraft.secretAccessKey,
+                        revealed: $showCloudSecret
+                    )
+
+                    cloudSecretField(
+                        title: "端到端加密口令（可选，强烈建议）",
+                        placeholder: cloudDraft.hasEncryptionKey ? "已配置加密口令（留空保持不变）" : "留空则明文 gzip 存储；设置后需各端一致",
+                        text: $cloudDraft.encryptionKey,
+                        revealed: $showCloudPassphrase
+                    )
+
+                    rowDivider
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("局域网离线自动兜底")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(FlomoPalette.textPrimary(scheme))
+                            Text("写入后若无在线局域网设备，或合盖休眠前自动推送增量到 R2")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(FlomoPalette.textSecondary(scheme))
+                        }
+                        Spacer()
+                        Toggle("", isOn: $cloudDraft.autoFallback)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .tint(FlomoPalette.accent(scheme))
+                    }
+                }
+            }
+
+            // Card 3: Actions & Multi-Device Config Copy/Paste
+            settingsCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        WhimPrimaryButton(title: "保存配置", icon: "checkmark", compact: true) {
+                            vm.saveCloudSyncConfig(cloudDraft) { ok in
+                                if ok {
+                                    cloudDraft = vm.cloudSyncConfig
+                                }
+                            }
+                        }
+
+                        WhimSecondaryButton(
+                            title: vm.isTestingCloudSync ? "测试中..." : "测试连接",
+                            icon: "bolt.horizontal",
+                            compact: true
+                        ) {
+                            vm.testCloudSync(cloudDraft)
+                        }
+                        .disabled(vm.isTestingCloudSync)
+
+                        WhimSecondaryButton(
+                            title: vm.isSyncingCloud ? "同步中..." : "立即同步",
+                            icon: "arrow.triangle.2.circlepath",
+                            compact: true
+                        ) {
+                            vm.saveCloudSyncConfig(cloudDraft) { ok in
+                                if ok {
+                                    cloudDraft = vm.cloudSyncConfig
+                                    vm.syncCloudNow()
+                                }
+                            }
+                        }
+                        .disabled(vm.isSyncingCloud)
+
+                        Spacer()
+                    }
+
+                    rowDivider
+
+                    HStack(spacing: 10) {
+                        WhimSecondaryButton(
+                            title: copiedCloudJSON ? "已复制配置 JSON" : "复制配置 JSON",
+                            icon: copiedCloudJSON ? "checkmark" : "doc.on.doc",
+                            compact: true
+                        ) {
+                            let enc = JSONEncoder()
+                            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                            if let data = try? enc.encode(cloudDraft), let str = String(data: data, encoding: .utf8) {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(str, forType: .string)
+                                copiedCloudJSON = true
+                                cloudImportStatus = "已复制当前配置（含已输入的密钥），可在手机端一键粘贴导入"
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { copiedCloudJSON = false }
+                            }
+                        }
+
+                        WhimSecondaryButton(title: "粘贴配置 JSON", icon: "doc.on.clipboard", compact: true) {
+                            let raw = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if let data = raw.data(using: .utf8),
+                               let parsed = try? JSONDecoder().decode(WhimCloudSyncConfig.self, from: data) {
+                                var next = parsed
+                                if next.prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    next.prefix = "whim"
+                                }
+                                cloudDraft = next
+                                cloudImportStatus = "已导入配置，请点击「保存配置」生效"
+                            } else {
+                                cloudImportStatus = "剪贴板内容不是有效的 R2 配置 JSON"
+                            }
+                        }
+
+                        Spacer()
+                    }
+
+                    if !cloudImportStatus.isEmpty {
+                        Text(cloudImportStatus)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(FlomoPalette.textSecondary(scheme))
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if !cloudDraftLoaded {
+                vm.loadCloudSyncConfig()
+                cloudDraft = vm.cloudSyncConfig
+                cloudDraftLoaded = true
+            }
+        }
+        .onChange(of: vm.cloudSyncConfig) { _, newVal in
+            if !cloudDraftLoaded {
+                cloudDraft = newVal
+                cloudDraftLoaded = true
+            }
+        }
+    }
+
+    private func cloudInputField(title: String, placeholder: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(FlomoPalette.textSecondary(scheme))
+            TextField(placeholder, text: text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5, design: .monospaced))
+                .foregroundColor(FlomoPalette.textPrimary(scheme))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(FlomoPalette.canvas(scheme))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(FlomoPalette.border(scheme), lineWidth: 1)
+                )
+        }
+    }
+
+    private func cloudSecretField(title: String, placeholder: String, text: Binding<String>, revealed: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(FlomoPalette.textSecondary(scheme))
+            HStack(spacing: 6) {
+                Group {
+                    if revealed.wrappedValue {
+                        TextField(placeholder, text: text)
+                    } else {
+                        SecureField(placeholder, text: text)
+                    }
+                }
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5, design: .monospaced))
+                .foregroundColor(FlomoPalette.textPrimary(scheme))
+
+                Button {
+                    revealed.wrappedValue.toggle()
+                } label: {
+                    Image(systemName: revealed.wrappedValue ? "eye.slash" : "eye")
+                        .font(.system(size: 12))
+                        .foregroundColor(FlomoPalette.textMuted(scheme))
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(FlomoPalette.canvas(scheme))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(FlomoPalette.border(scheme), lineWidth: 1)
+            )
         }
     }
 

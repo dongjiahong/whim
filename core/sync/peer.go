@@ -75,6 +75,11 @@ type Peer struct {
 	sseStarted     bool
 	sseCancel      context.CancelFunc
 	dataVersion    atomic.Int64
+
+	cloudMu            sync.Mutex
+	cloudTimerMu       sync.Mutex
+	cloudDebounceTimer *time.Timer
+	cloudSyncing       atomic.Bool
 }
 
 // NewPeer constructs a Peer attached to a local Store.
@@ -241,6 +246,13 @@ func (p *Peer) NotifyChanged() {
 		}
 	}
 	p.sseMu.Unlock()
+}
+
+// NotifyLocalWrite notifies LAN SSE subscribers and schedules a debounced R2 fallback push
+// when no LAN peer is currently online.
+func (p *Peer) NotifyLocalWrite() {
+	p.NotifyChanged()
+	p.scheduleCloudFallback()
 }
 
 // WaitForChange blocks until either a local incoming sync push or a remote SSE push arrives,
@@ -731,6 +743,19 @@ func (p *Peer) SyncOnce(ctx context.Context) model.SyncSummary {
 			})
 		}
 	}
+
+	// LAN-first fallback: if R2 cloud sync is enabled with AutoFallback and either
+	// no LAN peers are paired or not all paired LAN peers are reachable, sync via R2.
+	cfg := p.GetCloudSyncConfig()
+	if cfg.Enabled && cfg.AutoFallback && isCloudConfigured(cfg) &&
+		(summary.PeersFound == 0 || summary.PeersSynced < summary.PeersFound) {
+		if cloudSum, cerr := p.syncCloudInternal(ctx, "fallback"); cerr == nil {
+			summary.NotesMerged += cloudSum.NotesMerged
+			summary.BlobsDownloaded += cloudSum.BlobsDownloaded
+			summary.BlobsUploaded += cloudSum.BlobsUploaded
+		}
+	}
+
 	return summary
 }
 

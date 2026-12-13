@@ -215,3 +215,40 @@ func (e *Engine) CheckSyncHealth(activeProbe bool) model.SyncHealthStatus {
 	defer cancel()
 	return e.Peer.CheckSyncHealth(ctx, activeProbe)
 }
+
+// GetCloudSyncConfig returns the stored Cloudflare R2 sync configuration.
+func (e *Engine) GetCloudSyncConfig() model.CloudSyncConfig {
+	return e.Peer.GetCloudSyncConfig()
+}
+
+// SaveCloudSyncConfig validates and saves the Cloudflare R2 sync configuration.
+func (e *Engine) SaveCloudSyncConfig(cfg model.CloudSyncConfig) (model.CloudSyncConfig, error) {
+	return e.Peer.SaveCloudSyncConfig(cfg)
+}
+
+// TestCloudSync verifies R2 credentials and bucket read/write access.
+func (e *Engine) TestCloudSync(cfg model.CloudSyncConfig) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return e.Peer.TestCloudSync(ctx, cfg)
+}
+
+// SyncCloudNow runs an immediate incremental sync with Cloudflare R2.
+func (e *Engine) SyncCloudNow(timeoutSec int) (model.SyncSummary, error) {
+	if timeoutSec <= 0 {
+		timeoutSec = 30
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+	return e.Peer.SyncCloudNow(ctx)
+}
+
+// FlushBeforeSleep pushes pending local writes to R2 before system sleep or app backgrounding.
+func (e *Engine) FlushBeforeSleep(timeoutSec int) error {
+	if timeoutSec <= 0 {
+		timeoutSec = 10
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+	return e.Peer.FlushBeforeSleep(ctx)
+}

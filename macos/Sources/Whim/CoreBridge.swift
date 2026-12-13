@@ -156,6 +156,128 @@ struct WhimLivePeerStatus: Codable, Identifiable, Equatable {
     }
 }
 
+struct WhimCloudSyncConfig: Codable, Equatable {
+    var enabled: Bool
+    var endpoint: String
+    var bucket: String
+    var region: String
+    var prefix: String
+    var accessKeyId: String
+    var secretAccessKey: String
+    var encryptionKey: String
+    var autoFallback: Bool
+    var intervalSec: Int
+    var hasSecretAccessKey: Bool
+    var hasEncryptionKey: Bool
+
+    static let empty = WhimCloudSyncConfig(
+        enabled: false,
+        endpoint: "",
+        bucket: "",
+        region: "auto",
+        prefix: "whim",
+        accessKeyId: "",
+        secretAccessKey: "",
+        encryptionKey: "",
+        autoFallback: true,
+        intervalSec: 300,
+        hasSecretAccessKey: false,
+        hasEncryptionKey: false
+    )
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, endpoint, bucket, region, prefix
+        case accessKeyId = "access_key_id"
+        case secretAccessKey = "secret_access_key"
+        case encryptionKey = "encryption_key"
+        case autoFallback = "auto_fallback"
+        case intervalSec = "interval_sec"
+        case hasSecretAccessKey = "has_secret_access_key"
+        case hasEncryptionKey = "has_encryption_key"
+    }
+
+    init(
+        enabled: Bool = false,
+        endpoint: String = "",
+        bucket: String = "",
+        region: String = "auto",
+        prefix: String = "whim",
+        accessKeyId: String = "",
+        secretAccessKey: String = "",
+        encryptionKey: String = "",
+        autoFallback: Bool = true,
+        intervalSec: Int = 300,
+        hasSecretAccessKey: Bool = false,
+        hasEncryptionKey: Bool = false
+    ) {
+        self.enabled = enabled
+        self.endpoint = endpoint
+        self.bucket = bucket
+        self.region = region
+        self.prefix = prefix
+        self.accessKeyId = accessKeyId
+        self.secretAccessKey = secretAccessKey
+        self.encryptionKey = encryptionKey
+        self.autoFallback = autoFallback
+        self.intervalSec = intervalSec
+        self.hasSecretAccessKey = hasSecretAccessKey
+        self.hasEncryptionKey = hasEncryptionKey
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? ""
+        bucket = try c.decodeIfPresent(String.self, forKey: .bucket) ?? ""
+        region = try c.decodeIfPresent(String.self, forKey: .region) ?? "auto"
+        prefix = try c.decodeIfPresent(String.self, forKey: .prefix) ?? "whim"
+        accessKeyId = try c.decodeIfPresent(String.self, forKey: .accessKeyId) ?? ""
+        secretAccessKey = try c.decodeIfPresent(String.self, forKey: .secretAccessKey) ?? ""
+        encryptionKey = try c.decodeIfPresent(String.self, forKey: .encryptionKey) ?? ""
+        autoFallback = try c.decodeIfPresent(Bool.self, forKey: .autoFallback) ?? true
+        intervalSec = try c.decodeIfPresent(Int.self, forKey: .intervalSec) ?? 300
+        hasSecretAccessKey = try c.decodeIfPresent(Bool.self, forKey: .hasSecretAccessKey) ?? !secretAccessKey.isEmpty
+        hasEncryptionKey = try c.decodeIfPresent(Bool.self, forKey: .hasEncryptionKey) ?? !encryptionKey.isEmpty
+    }
+}
+
+struct WhimCloudSyncStatus: Codable, Equatable {
+    let enabled: Bool
+    let configured: Bool
+    let encrypted: Bool
+    let syncing: Bool
+    let lastSyncAt: Int64
+    let lastMode: String
+    let lastError: String
+    let notesMerged: Int
+    let blobsDownloaded: Int
+    let blobsUploaded: Int
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, configured, encrypted, syncing
+        case lastSyncAt = "last_sync_at"
+        case lastMode = "last_mode"
+        case lastError = "last_error"
+        case notesMerged = "notes_merged"
+        case blobsDownloaded = "blobs_downloaded"
+        case blobsUploaded = "blobs_uploaded"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        configured = try c.decodeIfPresent(Bool.self, forKey: .configured) ?? false
+        encrypted = try c.decodeIfPresent(Bool.self, forKey: .encrypted) ?? false
+        syncing = try c.decodeIfPresent(Bool.self, forKey: .syncing) ?? false
+        lastSyncAt = try c.decodeIfPresent(Int64.self, forKey: .lastSyncAt) ?? 0
+        lastMode = try c.decodeIfPresent(String.self, forKey: .lastMode) ?? ""
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError) ?? ""
+        notesMerged = try c.decodeIfPresent(Int.self, forKey: .notesMerged) ?? 0
+        blobsDownloaded = try c.decodeIfPresent(Int.self, forKey: .blobsDownloaded) ?? 0
+        blobsUploaded = try c.decodeIfPresent(Int.self, forKey: .blobsUploaded) ?? 0
+    }
+}
+
 struct WhimSyncHealthStatus: Codable, Equatable {
     let state: String // "connected" | "offline" | "unpaired" | "wrong_code"
     let connected: Bool
@@ -167,6 +289,7 @@ struct WhimSyncHealthStatus: Codable, Equatable {
     let peerName: String?
     let errorMessage: String?
     let peers: [WhimLivePeerStatus]?
+    let cloud: WhimCloudSyncStatus?
 
     static let initial = WhimSyncHealthStatus(
         state: "offline",
@@ -178,7 +301,8 @@ struct WhimSyncHealthStatus: Codable, Equatable {
         lastSyncAt: 0,
         peerName: nil,
         errorMessage: nil,
-        peers: nil
+        peers: nil,
+        cloud: nil
     )
 
     enum CodingKeys: String, CodingKey {
@@ -190,7 +314,7 @@ struct WhimSyncHealthStatus: Codable, Equatable {
         case lastSyncAt = "last_sync_at"
         case peerName = "peer_name"
         case errorMessage = "error_message"
-        case peers
+        case peers, cloud
     }
 }
 
@@ -617,5 +741,33 @@ final class CoreBridge {
 
     func getLocalAddr() throws -> String {
         try decodeCString(WhimGetLocalAddr(), as: String.self)
+    }
+
+    func getCloudSyncConfig() throws -> WhimCloudSyncConfig {
+        try decodeCString(WhimGetCloudSyncConfig(), as: WhimCloudSyncConfig.self)
+    }
+
+    func saveCloudSyncConfig(_ config: WhimCloudSyncConfig) throws -> WhimCloudSyncConfig {
+        let data = try JSONEncoder().encode(config)
+        let str = String(data: data, encoding: .utf8) ?? "{}"
+        return try str.withCString { cStr in
+            try decodeCString(WhimSaveCloudSyncConfig(UnsafeMutablePointer(mutating: cStr)), as: WhimCloudSyncConfig.self)
+        }
+    }
+
+    func testCloudSync(_ config: WhimCloudSyncConfig) throws -> String {
+        let data = try JSONEncoder().encode(config)
+        let str = String(data: data, encoding: .utf8) ?? "{}"
+        return try str.withCString { cStr in
+            try decodeCString(WhimTestCloudSync(UnsafeMutablePointer(mutating: cStr)), as: String.self)
+        }
+    }
+
+    func syncCloudNow(timeoutSec: Int32 = 30) throws -> WhimCloudSyncStatus {
+        try decodeCString(WhimSyncCloudNow(timeoutSec), as: WhimCloudSyncStatus.self)
+    }
+
+    func flushBeforeSleep(timeoutSec: Int32 = 8) throws -> String {
+        try decodeCString(WhimFlushBeforeSleep(timeoutSec), as: String.self)
     }
 }

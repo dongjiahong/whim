@@ -20,6 +20,11 @@ object WhimCoreBridge {
         encodeDefaults = false
     }
 
+    private val jsonWithDefaults = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
     @Volatile
     private var initialized = false
 
@@ -209,6 +214,34 @@ object WhimCoreBridge {
     }
 
     fun getLocalAddr(): String = runCatching { Mobile.getLocalAddr() }.getOrDefault("")
+
+    suspend fun getCloudSyncConfig(): WhimCloudSyncConfig = withContext(Dispatchers.IO) {
+        val raw = Mobile.getCloudSyncConfig()
+        json.decodeFromString(raw)
+    }
+
+    suspend fun saveCloudSyncConfig(config: WhimCloudSyncConfig): WhimCloudSyncConfig = withContext(Dispatchers.IO) {
+        val raw = Mobile.saveCloudSyncConfig(jsonWithDefaults.encodeToString(config))
+        json.decodeFromString(raw)
+    }
+
+    suspend fun testCloudSync(config: WhimCloudSyncConfig) = withContext(Dispatchers.IO) {
+        Mobile.testCloudSync(jsonWithDefaults.encodeToString(config))
+    }
+
+    suspend fun syncCloudNow(timeoutSec: Int = 30): WhimSyncSummary = withContext(Dispatchers.IO) {
+        val raw = Mobile.syncCloudNow(timeoutSec.toLong())
+        json.decodeFromString(raw)
+    }
+
+    suspend fun flushBeforeSleep(timeoutSec: Int = 8) = withContext(Dispatchers.IO) {
+        Mobile.flushBeforeSleep(timeoutSec.toLong())
+    }
+
+    fun encodeCloudConfig(config: WhimCloudSyncConfig): String = jsonWithDefaults.encodeToString(config)
+
+    fun decodeCloudConfig(raw: String): WhimCloudSyncConfig? =
+        runCatching { json.decodeFromString<WhimCloudSyncConfig>(raw) }.getOrNull()
 
     fun encodeAttachments(attachments: List<WhimAttachment>): String =
         if (attachments.isEmpty()) "[]" else json.encodeToString(attachments)

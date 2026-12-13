@@ -121,6 +121,11 @@ final class WhimStoreVM: ObservableObject {
     @Published var isBackingUp: Bool = false
     @Published var repliesVersion: Int = 0
     @Published var topPinnedNote: WhimNote? = nil
+    @Published var cloudSyncConfig: WhimCloudSyncConfig = .empty
+    @Published var isTestingCloudSync: Bool = false
+    @Published var isSyncingCloud: Bool = false
+    @Published var cloudSyncMessage: String = ""
+    @Published var cloudSyncError: String = ""
 
     private static let remindersStorageKey = "whim.review.reminders.v2"
 
@@ -177,6 +182,7 @@ final class WhimStoreVM: ObservableObject {
             let port = try CoreBridge.shared.startPeerServer(port: 8788)
             pairCode = (try? CoreBridge.shared.getPairCode()) ?? ""
             localAddr = (try? CoreBridge.shared.getLocalAddr()) ?? ""
+            loadCloudSyncConfig()
             syncMessage = "局域网监听 :\(port)"
             seedSampleNotesIfEmpty()
             reload()
@@ -972,6 +978,97 @@ final class WhimStoreVM: ObservableObject {
             pairCode = updated
             syncMessage = "已重新生成本机配对码（不影响已配对的其他电脑）"
             syncNow()
+        }
+    }
+
+    func loadCloudSyncConfig() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            if let cfg = try? CoreBridge.shared.getCloudSyncConfig() {
+                DispatchQueue.main.async { [weak self] in
+                    self?.cloudSyncConfig = cfg
+                }
+            }
+        }
+    }
+
+    func saveCloudSyncConfig(_ cfg: WhimCloudSyncConfig, completion: ((Bool) -> Void)? = nil) {
+        cloudSyncError = ""
+        cloudSyncMessage = ""
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let saved = try CoreBridge.shared.saveCloudSyncConfig(cfg)
+                let health = try? CoreBridge.shared.checkSyncHealth(activeProbe: false)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.cloudSyncConfig = saved
+                    if let health { self.syncHealth = health }
+                    self.cloudSyncMessage = "云端同步配置已保存"
+                    completion?(true)
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    self?.cloudSyncError = error.localizedDescription
+                    completion?(false)
+                }
+            }
+        }
+    }
+
+    func testCloudSync(_ cfg: WhimCloudSyncConfig) {
+        guard !isTestingCloudSync else { return }
+        isTestingCloudSync = true
+        cloudSyncError = ""
+        cloudSyncMessage = "正在测试 R2 连接与读写权限..."
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                _ = try CoreBridge.shared.testCloudSync(cfg)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isTestingCloudSync = false
+                    self.cloudSyncMessage = "连接成功，R2 存储桶读写权限正常"
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isTestingCloudSync = false
+                    self.cloudSyncMessage = ""
+                    self.cloudSyncError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func syncCloudNow() {
+        guard !isSyncingCloud else { return }
+        isSyncingCloud = true
+        cloudSyncError = ""
+        cloudSyncMessage = "正在与 Cloudflare R2 增量同步..."
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let res = try CoreBridge.shared.syncCloudNow(timeoutSec: 30)
+                let health = try? CoreBridge.shared.checkSyncHealth(activeProbe: false)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isSyncingCloud = false
+                    if let health { self.syncHealth = health }
+                    let detail = res.notesMerged > 0 || res.blobsDownloaded > 0 || res.blobsUploaded > 0
+                        ? "同步完成（合并 \(res.notesMerged) 条笔记，下载 \(res.blobsDownloaded) 张、上传 \(res.blobsUploaded) 张图片）"
+                        : "云端已是最新状态"
+                    self.cloudSyncMessage = detail
+                    if res.notesMerged > 0 || res.blobsDownloaded > 0 {
+                        self.reload()
+                    }
+                }
+            } catch {
+                let health = try? CoreBridge.shared.checkSyncHealth(activeProbe: false)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isSyncingCloud = false
+                    if let health { self.syncHealth = health }
+                    self.cloudSyncMessage = ""
+                    self.cloudSyncError = error.localizedDescription
+                }
+            }
         }
     }
 
@@ -3569,15 +3666,28 @@ private struct SidebarSyncPillView: View {
     let onOpenSyncSettings: () -> Void
     let onSyncNow: () -> Void
 
+    private var cloudActive: Bool {
+        guard let c = syncLive.syncHealth.cloud else { return false }
+        return c.enabled && c.configured
+    }
+
     private var dotColor: Color {
         if syncLive.isSyncing || syncLive.isCheckingSyncHealth { return FlomoPalette.warning(scheme) }
         if syncLive.syncHealth.connected { return FlomoPalette.success(scheme) }
+        if cloudActive {
+            let hasErr = !(syncLive.syncHealth.cloud?.lastError.isEmpty ?? true)
+            return hasErr ? FlomoPalette.warning(scheme) : FlomoPalette.accent(scheme)
+        }
         if syncLive.syncHealth.state == "wrong_code" { return FlomoPalette.warning(scheme) }
         return FlomoPalette.textMuted(scheme)
     }
 
     private var textColor: Color {
         if syncLive.syncHealth.connected { return FlomoPalette.success(scheme) }
+        if cloudActive {
+            let hasErr = !(syncLive.syncHealth.cloud?.lastError.isEmpty ?? true)
+            return hasErr ? FlomoPalette.warning(scheme) : FlomoPalette.accent(scheme)
+        }
         if syncLive.syncHealth.state == "wrong_code" { return FlomoPalette.warning(scheme) }
         return FlomoPalette.textMuted(scheme)
     }
@@ -3586,6 +3696,11 @@ private struct SidebarSyncPillView: View {
         if syncLive.isSyncing { return "同步中" }
         if syncLive.syncHealth.connected {
             return syncLive.syncHealth.rttMs > 0 ? "已同步 · \(syncLive.syncHealth.rttMs)ms" : "已同步"
+        }
+        if let c = syncLive.syncHealth.cloud, c.enabled && c.configured {
+            if c.syncing { return "云同步中" }
+            if !c.lastError.isEmpty { return "云同步异常" }
+            return "R2 云同步"
         }
         switch syncLive.syncHealth.state {
         case "wrong_code": return "配对码错"
@@ -3600,6 +3715,12 @@ private struct SidebarSyncPillView: View {
             let name = syncLive.syncHealth.peerName ?? "局域网设备"
             return "实时心跳正常：\(name)（\(syncLive.syncHealth.onlinePeers) 台在线 · 延迟 \(syncLive.syncHealth.rttMs)ms）· 点击立即同步"
         }
+        if let c = syncLive.syncHealth.cloud, c.enabled && c.configured {
+            if !c.lastError.isEmpty {
+                return "R2 云同步上次失败：\(c.lastError) · 点击重试"
+            }
+            return "局域网离线，已由 Cloudflare R2 增量云同步兜底 · 点击立即同步"
+        }
         switch syncLive.syncHealth.state {
         case "wrong_code": return "局域网设备配对码不匹配 · 点击打开同步设置"
         case "unpaired": return "尚未配置配对码 · 点击打开同步设置"
@@ -3609,7 +3730,7 @@ private struct SidebarSyncPillView: View {
 
     var body: some View {
         Button {
-            if syncLive.syncHealth.state == "unpaired" || syncLive.syncHealth.state == "wrong_code" {
+            if !cloudActive && (syncLive.syncHealth.state == "unpaired" || syncLive.syncHealth.state == "wrong_code") {
                 onOpenSyncSettings()
             } else {
                 onSyncNow()
@@ -3620,7 +3741,7 @@ private struct SidebarSyncPillView: View {
                     .fill(dotColor)
                     .frame(width: 6.5, height: 6.5)
                 Text(label)
-                    .font(.system(size: 11.5, weight: syncLive.syncHealth.connected ? .medium : .regular).monospacedDigit())
+                    .font(.system(size: 11.5, weight: (syncLive.syncHealth.connected || cloudActive) ? .medium : .regular).monospacedDigit())
                     .foregroundColor(textColor)
                     .lineLimit(1)
             }
@@ -3628,7 +3749,7 @@ private struct SidebarSyncPillView: View {
             .padding(.vertical, 5)
             .background(
                 Capsule()
-                    .fill(syncLive.syncHealth.connected ? FlomoPalette.accent(scheme).opacity(0.16) : FlomoPalette.border(scheme).opacity(0.7))
+                    .fill((syncLive.syncHealth.connected || cloudActive) ? FlomoPalette.accent(scheme).opacity(0.16) : FlomoPalette.border(scheme).opacity(0.7))
             )
             .contentShape(Capsule())
         }
@@ -3873,6 +3994,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         GlobalHotKeyManager.shared.registerCmdShiftJ { [weak self] in
             self?.toggleQuickCapture()
         }
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        wsCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { _ in
+            _ = try? CoreBridge.shared.flushBeforeSleep(timeoutSec: 8)
+        }
+        wsCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.vm.syncNow()
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        _ = try? CoreBridge.shared.flushBeforeSleep(timeoutSec: 6)
     }
 
     nonisolated func userNotificationCenter(

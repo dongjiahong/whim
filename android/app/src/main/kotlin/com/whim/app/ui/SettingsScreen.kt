@@ -1,5 +1,6 @@
 package com.whim.app.ui
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -42,7 +43,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -54,6 +58,8 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.Icon
@@ -79,6 +85,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,6 +95,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.whim.app.capture.WhimWidgetProvider
 import com.whim.app.core.WhimBackupInfo
+import com.whim.app.core.WhimCloudSyncConfig
 import com.whim.app.core.WhimCoreBridge
 import com.whim.app.core.WhimDiscoveredPeer
 import com.whim.app.core.WhimSyncHealthStatus
@@ -108,6 +117,7 @@ enum class SettingsFocusSection {
     ALL,
     REVIEW,
     SYNC,
+    CLOUD_SYNC,
     ABOUT
 }
 
@@ -115,6 +125,7 @@ private enum class SettingsPage {
     HOME,
     REMINDERS,
     SYNC,
+    CLOUD_SYNC,
     STORAGE,
     ABOUT
 }
@@ -145,6 +156,7 @@ fun MobileSettingsScreen(
         when (focusSection) {
             SettingsFocusSection.REVIEW -> SettingsPage.REMINDERS
             SettingsFocusSection.SYNC -> SettingsPage.SYNC
+            SettingsFocusSection.CLOUD_SYNC -> SettingsPage.CLOUD_SYNC
             SettingsFocusSection.ABOUT -> SettingsPage.ABOUT
             SettingsFocusSection.ALL -> SettingsPage.HOME
         }
@@ -234,6 +246,13 @@ fun MobileSettingsScreen(
                 SettingsPage.SYNC -> SyncSubPage(
                     pairedPeers = pairedPeers,
                     onPairedPeersUpdated = onPairedPeersUpdated,
+                    syncHealth = syncHealth,
+                    onSyncHealthUpdated = onSyncHealthUpdated,
+                    onSyncCompleted = onSyncCompleted,
+                    onBack = { navigateBack() }
+                )
+
+                SettingsPage.CLOUD_SYNC -> CloudSyncSubPage(
                     syncHealth = syncHealth,
                     onSyncHealthUpdated = onSyncHealthUpdated,
                     onSyncCompleted = onSyncCompleted,
@@ -484,6 +503,24 @@ private fun SettingsHomePage(
                         showDot = onlinePeers > 0,
                         dotColor = Color(0xFF34D399),
                         onClick = { onNavigate(SettingsPage.SYNC) }
+                    )
+                    SettingsInsetDivider()
+                    val cloudEnabled = syncHealth.cloud?.enabled == true
+                    val cloudErr = !syncHealth.cloud?.lastError.isNullOrEmpty()
+                    SettingsNavRow(
+                        icon = Icons.Rounded.Cloud,
+                        iconBg = c.accent.copy(alpha = 0.14f),
+                        iconTint = if (cloudErr) c.danger else c.accent,
+                        title = "云端同步 (R2)",
+                        subtitle = "Cloudflare R2 增量兜底，离网与合盖不断步",
+                        value = when {
+                            cloudErr -> "同步异常"
+                            cloudEnabled -> "已开启"
+                            else -> "未开启"
+                        },
+                        showDot = cloudEnabled,
+                        dotColor = if (cloudErr) c.danger else Color(0xFF34D399),
+                        onClick = { onNavigate(SettingsPage.CLOUD_SYNC) }
                     )
                 }
             }
@@ -2641,6 +2678,447 @@ private fun AboutSubPage(
                     )
                 }
             }
+        }
+    }
+}
+
+// MARK: - 3.5 Cloud Sync Sub-Page (Cloudflare R2 / S3)
+
+@Composable
+private fun CloudSyncSubPage(
+    syncHealth: WhimSyncHealthStatus,
+    onSyncHealthUpdated: (WhimSyncHealthStatus) -> Unit,
+    onSyncCompleted: () -> Unit,
+    onBack: () -> Unit
+) {
+    val c = WhimTheme.colors
+    val t = WhimTheme.typography
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var draft by remember { mutableStateOf(WhimCloudSyncConfig()) }
+    var loaded by remember { mutableStateOf(false) }
+    var showSecret by remember { mutableStateOf(false) }
+    var showPassphrase by remember { mutableStateOf(false) }
+    var isTesting by remember { mutableStateOf(false) }
+    var isSyncing by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        runCatching { WhimCoreBridge.getCloudSyncConfig() }
+            .onSuccess {
+                draft = it
+                loaded = true
+            }
+    }
+
+    val cloudStatus = syncHealth.cloud
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SettingsTopBar(title = "云端同步 (R2)", onBack = onBack)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Enable & Status Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.card)
+                    .border(0.8.dp, c.border, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Cloud, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
+                        Text("Cloudflare R2 增量云同步", style = t.section, color = c.textPrimary)
+                    }
+                    Switch(
+                        checked = draft.enabled,
+                        onCheckedChange = { draft = draft.copy(enabled = it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = c.accent
+                        )
+                    )
+                }
+                Text(
+                    "局域网优先：同 Wi-Fi 下毫秒级直连；当 Mac 离线、合盖休眠或切换外网时，自动通过 R2 增量同步笔记与图片。",
+                    style = t.meta,
+                    color = c.textSecondary
+                )
+                if (cloudStatus != null) {
+                    if (cloudStatus.lastError.isNotEmpty()) {
+                        Text(
+                            "上次失败：${cloudStatus.lastError}",
+                            style = t.meta,
+                            color = c.danger
+                        )
+                    } else if (cloudStatus.lastSyncAt > 0L) {
+                        val fmt = java.text.SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault())
+                        val timeStr = fmt.format(java.util.Date(cloudStatus.lastSyncAt))
+                        Text(
+                            "最近云同步：$timeStr" + if (cloudStatus.encrypted) " · 端到端加密" else "",
+                            style = t.meta,
+                            color = c.accent
+                        )
+                    }
+                }
+            }
+
+            if (errorMsg.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.danger.copy(alpha = 0.12f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(errorMsg, style = t.meta, color = c.danger)
+                }
+            } else if (statusMsg.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.accent.copy(alpha = 0.12f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(statusMsg, style = t.meta, color = c.accent)
+                }
+            }
+
+            // Copy / Paste Config JSON Card
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.card)
+                        .border(0.8.dp, c.border, RoundedCornerShape(10.dp))
+                        .clickable {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val raw = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty().trim()
+                            val parsed = runCatching { WhimCoreBridge.decodeCloudConfig(raw) }.getOrNull()
+                            if (parsed != null) {
+                                draft = if (parsed.prefix.isBlank()) parsed.copy(prefix = "whim") else parsed
+                                errorMsg = ""
+                                statusMsg = "已从剪贴板导入配置，请点击「保存配置」生效"
+                            } else {
+                                statusMsg = ""
+                                errorMsg = "剪贴板内容不是有效的 R2 配置 JSON"
+                            }
+                        }
+                        .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("粘贴配置 JSON", style = t.meta, fontWeight = FontWeight.Medium, color = c.textPrimary)
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.card)
+                        .border(0.8.dp, c.border, RoundedCornerShape(10.dp))
+                        .clickable {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val json = WhimCoreBridge.encodeCloudConfig(draft)
+                            cm?.setPrimaryClip(ClipData.newPlainText("whim_r2_config", json))
+                            errorMsg = ""
+                            statusMsg = "已复制当前配置 JSON 到剪贴板"
+                        }
+                        .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("复制配置 JSON", style = t.meta, fontWeight = FontWeight.Medium, color = c.textPrimary)
+                }
+            }
+
+            // Config Form Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.card)
+                    .border(0.8.dp, c.border, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CloudTextField(
+                    label = "Endpoint（S3 API 地址）",
+                    placeholder = "https://<account_id>.r2.cloudflarestorage.com",
+                    value = draft.endpoint,
+                    onValueChange = { draft = draft.copy(endpoint = it) }
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        CloudTextField(
+                            label = "Bucket",
+                            placeholder = "例如 todo 或 whim",
+                            value = draft.bucket,
+                            onValueChange = { draft = draft.copy(bucket = it) }
+                        )
+                    }
+                    Box(modifier = Modifier.weight(0.75f)) {
+                        CloudTextField(
+                            label = "路径前缀",
+                            placeholder = "whim",
+                            value = draft.prefix,
+                            onValueChange = { draft = draft.copy(prefix = it) }
+                        )
+                    }
+                }
+                CloudTextField(
+                    label = "Access Key ID",
+                    placeholder = "R2 API 令牌 Access Key ID",
+                    value = draft.accessKeyId,
+                    onValueChange = { draft = draft.copy(accessKeyId = it) }
+                )
+                CloudSecretTextField(
+                    label = "Secret Access Key",
+                    placeholder = if (draft.hasSecretAccessKey) "已保存（留空保持不变）" else "输入 Secret Access Key",
+                    value = draft.secretAccessKey,
+                    onValueChange = { draft = draft.copy(secretAccessKey = it) },
+                    revealed = showSecret,
+                    onToggleReveal = { showSecret = !showSecret }
+                )
+                CloudSecretTextField(
+                    label = "端到端加密口令（可选）",
+                    placeholder = if (draft.hasEncryptionKey) "已配置（留空保持不变）" else "留空则明文 gzip；设置后需各端一致",
+                    value = draft.encryptionKey,
+                    onValueChange = { draft = draft.copy(encryptionKey = it) },
+                    revealed = showPassphrase,
+                    onToggleReveal = { showPassphrase = !showPassphrase }
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text("局域网离线自动兜底", style = t.body, color = c.textPrimary)
+                        Text("局域网不可达或切后台时自动推送增量到 R2", style = t.meta, color = c.textSecondary)
+                    }
+                    Switch(
+                        checked = draft.autoFallback,
+                        onCheckedChange = { draft = draft.copy(autoFallback = it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = c.accent
+                        )
+                    )
+                }
+            }
+
+            // Action Buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.card)
+                        .border(0.8.dp, c.border, RoundedCornerShape(10.dp))
+                        .clickable(enabled = !isTesting && loaded) {
+                            scope.launch {
+                                isTesting = true
+                                errorMsg = ""
+                                statusMsg = "正在测试 R2 连接..."
+                                runCatching { WhimCoreBridge.testCloudSync(draft) }
+                                    .onSuccess { statusMsg = "连接成功，R2 读写权限正常" }
+                                    .onFailure {
+                                        statusMsg = ""
+                                        errorMsg = it.message ?: "连接测试失败"
+                                    }
+                                isTesting = false
+                            }
+                        }
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(if (isTesting) "测试中..." else "测试连接", style = t.body, fontWeight = FontWeight.Medium, color = c.textPrimary)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.accent)
+                        .clickable(enabled = loaded) {
+                            scope.launch {
+                                errorMsg = ""
+                                runCatching { WhimCoreBridge.saveCloudSyncConfig(draft) }
+                                    .onSuccess {
+                                        draft = it
+                                        statusMsg = "云端同步配置已保存"
+                                        runCatching { onSyncHealthUpdated(WhimCoreBridge.checkSyncHealth(activeProbe = false)) }
+                                    }
+                                    .onFailure { errorMsg = it.message ?: "保存失败" }
+                            }
+                        }
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("保存配置", style = t.body, fontWeight = FontWeight.SemiBold, color = Color.White)
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.card)
+                    .border(0.8.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .clickable(enabled = !isSyncing && loaded) {
+                        scope.launch {
+                            isSyncing = true
+                            errorMsg = ""
+                            statusMsg = "正在与 Cloudflare R2 增量同步..."
+                            runCatching {
+                                val saved = WhimCoreBridge.saveCloudSyncConfig(draft)
+                                draft = saved
+                                WhimCoreBridge.syncCloudNow(timeoutSec = 30)
+                            }.onSuccess { res ->
+                                var detail = "R2 增量同步完成"
+                                if (res.notesMerged > 0) detail += " · 合并 ${res.notesMerged} 条笔记"
+                                if (res.blobsDownloaded > 0) detail += " · 下载 ${res.blobsDownloaded} 张图片"
+                                if (res.blobsUploaded > 0) detail += " · 上传 ${res.blobsUploaded} 张图片"
+                                statusMsg = detail
+                                runCatching { onSyncHealthUpdated(WhimCoreBridge.checkSyncHealth(activeProbe = false)) }
+                                onSyncCompleted()
+                                WhimWidgetProvider.refreshAll(context)
+                            }.onFailure {
+                                statusMsg = ""
+                                errorMsg = it.message ?: "云同步失败"
+                            }
+                            isSyncing = false
+                        }
+                    }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    if (isSyncing) "同步中..." else "保存并立即同步",
+                    style = t.body,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.accent
+                )
+            }
+
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun CloudTextField(
+    label: String,
+    placeholder: String,
+    value: String,
+    onValueChange: (String) -> Unit
+) {
+    val c = WhimTheme.colors
+    val t = WhimTheme.typography
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(label, style = t.meta, color = c.textSecondary)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(9.dp))
+                .background(c.canvas)
+                .border(0.7.dp, c.border, RoundedCornerShape(9.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = t.body.copy(color = c.textPrimary, fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                cursorBrush = SolidColor(c.accent),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    if (value.isEmpty()) Text(placeholder, style = t.meta, color = c.textMuted)
+                    inner()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CloudSecretTextField(
+    label: String,
+    placeholder: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    revealed: Boolean,
+    onToggleReveal: () -> Unit
+) {
+    val c = WhimTheme.colors
+    val t = WhimTheme.typography
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(label, style = t.meta, color = c.textSecondary)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(9.dp))
+                .background(c.canvas)
+                .border(0.7.dp, c.border, RoundedCornerShape(9.dp))
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    visualTransformation = if (revealed) VisualTransformation.None else PasswordVisualTransformation(),
+                    textStyle = t.body.copy(color = c.textPrimary, fontFamily = FontFamily.Monospace, fontSize = 13.sp),
+                    cursorBrush = SolidColor(c.accent),
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { inner ->
+                        if (value.isEmpty()) Text(placeholder, style = t.meta, color = c.textMuted)
+                        inner()
+                    }
+                )
+            }
+            Icon(
+                imageVector = if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                contentDescription = if (revealed) "隐藏" else "显示",
+                tint = c.textMuted,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clickable(onClick = onToggleReveal)
+            )
         }
     }
 }

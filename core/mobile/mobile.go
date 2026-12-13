@@ -86,7 +86,7 @@ func CreateNote(content, attachmentsJSON string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	e.Peer.NotifyChanged()
+	e.Peer.NotifyLocalWrite()
 	b, err := json.Marshal(note)
 	return string(b), err
 }
@@ -113,7 +113,7 @@ func UpdateNote(patchJSON string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	e.Peer.NotifyChanged()
+	e.Peer.NotifyLocalWrite()
 	b, err := json.Marshal(note)
 	return string(b), err
 }
@@ -459,7 +459,7 @@ func CreateReply(parentID, content, attachmentsJSON string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	e.Peer.NotifyChanged()
+	e.Peer.NotifyLocalWrite()
 	b, err := json.Marshal(note)
 	return string(b), err
 }
@@ -510,7 +510,7 @@ func RenameTag(oldPrefix, newPrefix string) (string, error) {
 		return "", err
 	}
 	if res.UpdatedNotes > 0 {
-		e.Peer.NotifyChanged()
+		e.Peer.NotifyLocalWrite()
 	}
 	b, err := json.Marshal(res)
 	return string(b), err
@@ -551,4 +551,69 @@ func GetLocalAddr() (string, error) {
 		return "", err
 	}
 	return e.Peer.LocalLANAddr(), nil
+}
+
+// GetCloudSyncConfig returns JSON model.CloudSyncConfig.
+func GetCloudSyncConfig() (string, error) {
+	e, err := requireEngine()
+	if err != nil {
+		return "", err
+	}
+	cfg := e.GetCloudSyncConfig()
+	b, err := json.Marshal(cfg)
+	return string(b), err
+}
+
+// SaveCloudSyncConfig saves JSON model.CloudSyncConfig and returns the normalized config JSON.
+func SaveCloudSyncConfig(configJSON string) (string, error) {
+	e, err := requireEngine()
+	if err != nil {
+		return "", err
+	}
+	var cfg model.CloudSyncConfig
+	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+		return "", err
+	}
+	saved, err := e.SaveCloudSyncConfig(cfg)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(saved)
+	return string(b), err
+}
+
+// TestCloudSync verifies R2 credentials and bucket read/write access.
+func TestCloudSync(configJSON string) error {
+	e, err := requireEngine()
+	if err != nil {
+		return err
+	}
+	var cfg model.CloudSyncConfig
+	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+		return err
+	}
+	return e.TestCloudSync(cfg)
+}
+
+// SyncCloudNow runs an immediate bidirectional incremental sync with Cloudflare R2.
+func SyncCloudNow(timeoutSec int) (string, error) {
+	e, err := requireEngine()
+	if err != nil {
+		return "", err
+	}
+	summary, err := e.SyncCloudNow(timeoutSec)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(summary)
+	return string(b), err
+}
+
+// FlushBeforeSleep pushes pending local writes to R2 before system sleep or app backgrounding.
+func FlushBeforeSleep(timeoutSec int) error {
+	e, err := requireEngine()
+	if err != nil {
+		return err
+	}
+	return e.FlushBeforeSleep(timeoutSec)
 }

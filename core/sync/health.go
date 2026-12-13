@@ -436,11 +436,13 @@ func (p *Peer) CheckSyncHealth(ctx context.Context, activeProbe bool) model.Sync
 	}
 	p.sseMu.Unlock()
 
+	cloudStatus := p.CloudSyncStatus()
 	if len(savedByID) == 0 && len(activeSSECopy) == 0 {
 		return model.SyncHealthStatus{
 			State:        "unpaired",
 			Connected:    false,
 			ErrorMessage: "尚未配对其他设备",
+			Cloud:        &cloudStatus,
 		}
 	}
 
@@ -575,5 +577,6 @@ func (p *Peer) CheckSyncHealth(ctx context.Context, activeProbe bool) model.Sync
 		PeerName:     primaryName,
 		ErrorMessage: lastErrMsg,
 		Peers:        peers,
+		Cloud:        &cloudStatus,
 	}
 }

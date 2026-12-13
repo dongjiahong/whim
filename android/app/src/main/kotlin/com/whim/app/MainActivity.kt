@@ -604,6 +604,10 @@ private fun FlomoMobileApp(
                 WhimCoreBridge.reconnectEvents()
                 reload()
                 foregroundSyncTrigger++
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching { WhimCoreBridge.flushBeforeSleep(timeoutSec = 8) }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -695,11 +699,12 @@ private fun FlomoMobileApp(
         if (foregroundSyncTrigger == 0) return@LaunchedEffect
         val peers = runCatching { WhimCoreBridge.listPairedPeers() }.getOrDefault(emptyList())
         pairedPeers = peers
-        if (peers.isEmpty()) {
-            syncHealth = WhimSyncHealthStatus(state = "unpaired", connected = false)
+        val cloudEnabled = runCatching { WhimCoreBridge.getCloudSyncConfig().enabled }.getOrDefault(false)
+        if (peers.isEmpty() && !cloudEnabled) {
+            runCatching { syncHealth = WhimCoreBridge.checkSyncHealth(activeProbe = false) }
             return@LaunchedEffect
         }
-        val res = runCatching { WhimCoreBridge.syncOnce(timeoutSec = 6) }.getOrNull()
+        val res = runCatching { WhimCoreBridge.syncOnce(timeoutSec = 8) }.getOrNull()
         runCatching { pairedPeers = WhimCoreBridge.listPairedPeers() }
         runCatching { syncHealth = WhimCoreBridge.checkSyncHealth(activeProbe = true) }
         if (res != null) {
@@ -719,12 +724,7 @@ private fun FlomoMobileApp(
             val activeProbe = (tick % 3 == 0)
             tick++
             runCatching { pairedPeers = WhimCoreBridge.listPairedPeers() }
-            if (pairedPeers.isEmpty()) {
-                syncHealth = WhimSyncHealthStatus(state = "unpaired", connected = false)
-                delay(4000L)
-                continue
-            }
-            runCatching { syncHealth = WhimCoreBridge.checkSyncHealth(activeProbe = activeProbe) }
+            runCatching { syncHealth = WhimCoreBridge.checkSyncHealth(activeProbe = activeProbe && pairedPeers.isNotEmpty()) }
             delay(5000L)
         }
     }
@@ -733,8 +733,9 @@ private fun FlomoMobileApp(
     // or sends an unpair event, with a 15s fallback sync in case of Wi-Fi hiccups.
     LaunchedEffect(pairedPeers.size) {
         while (isActive) {
-            if (pairedPeers.isNotEmpty()) {
-                val res = runCatching { WhimCoreBridge.syncOnce(timeoutSec = 6) }.getOrNull()
+            val cloudEnabled = syncHealth.cloud?.enabled == true
+            if (pairedPeers.isNotEmpty() || cloudEnabled) {
+                val res = runCatching { WhimCoreBridge.syncOnce(timeoutSec = 8) }.getOrNull()
                 runCatching { pairedPeers = WhimCoreBridge.listPairedPeers() }
                 runCatching { syncHealth = WhimCoreBridge.checkSyncHealth(activeProbe = false) }
                 if (res != null) {
@@ -745,10 +746,14 @@ private fun FlomoMobileApp(
                 } else if (WhimCoreBridge.dataVersion() != lastLoadedVersion) {
                     reload()
                 }
-                WhimCoreBridge.waitForChange(timeoutSec = 15)
-                runCatching { pairedPeers = WhimCoreBridge.listPairedPeers() }
-                if (WhimCoreBridge.dataVersion() != lastLoadedVersion) {
-                    reload()
+                if (pairedPeers.isNotEmpty()) {
+                    WhimCoreBridge.waitForChange(timeoutSec = 15)
+                    runCatching { pairedPeers = WhimCoreBridge.listPairedPeers() }
+                    if (WhimCoreBridge.dataVersion() != lastLoadedVersion) {
+                        reload()
+                    }
+                } else {
+                    delay(15000L)
                 }
             } else {
                 delay(2500L)
@@ -948,20 +953,28 @@ private fun FlomoMobileApp(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val cloudReady = syncHealth.cloud?.enabled == true && syncHealth.cloud?.configured == true
+                        val cloudErr = !syncHealth.cloud?.lastError.isNullOrEmpty()
                         val syncDotColor = when {
                             isSyncingNow -> c.warning
                             syncHealth.connected -> c.success
+                            cloudReady && cloudErr -> c.danger
+                            cloudReady -> c.accent
                             syncHealth.state == "wrong_code" -> c.warning
                             else -> c.textMuted
                         }
                         val syncTextColor = when {
                             syncHealth.connected -> c.success
+                            cloudReady && cloudErr -> c.danger
+                            cloudReady -> c.accent
                             syncHealth.state == "wrong_code" -> c.warning
                             else -> c.textSecondary
                         }
                         val syncStatusText = when {
                             isSyncingNow -> "同步中"
                             syncHealth.connected -> "已同步"
+                            cloudReady && cloudErr -> "云同步异常"
+                            cloudReady -> "R2 云同步"
                             syncHealth.state == "wrong_code" -> "需重配"
                             syncHealth.state == "unpaired" || pairedPeers.isEmpty() -> "未配对"
                             else -> "未连接"
@@ -969,31 +982,45 @@ private fun FlomoMobileApp(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (syncHealth.connected) c.accent.copy(alpha = 0.14f) else c.card)
+                                .background(if (syncHealth.connected || cloudReady) c.accent.copy(alpha = 0.14f) else c.card)
                                 .border(
                                     width = 0.8.dp,
-                                    color = if (syncHealth.connected) c.success.copy(alpha = 0.35f) else c.border,
+                                    color = when {
+                                        syncHealth.connected -> c.success.copy(alpha = 0.35f)
+                                        cloudReady && cloudErr -> c.danger.copy(alpha = 0.35f)
+                                        cloudReady -> c.accent.copy(alpha = 0.35f)
+                                        else -> c.border
+                                    },
                                     shape = RoundedCornerShape(14.dp)
                                 )
                                 .clickable(enabled = !isSyncingNow) {
-                                    if (pairedPeers.isEmpty() || syncHealth.state == "wrong_code") {
+                                    if (pairedPeers.isEmpty() && !cloudReady) {
+                                        settingsFocusSection = SettingsFocusSection.SYNC
+                                        showSettingsScreen = true
+                                    } else if (syncHealth.state == "wrong_code" && !cloudReady) {
                                         settingsFocusSection = SettingsFocusSection.SYNC
                                         showSettingsScreen = true
                                     } else {
                                         scope.launch {
                                             isSyncingNow = true
-                                            syncToast = "正在检测连接并同步..."
-                                            val res = runCatching { WhimCoreBridge.syncOnce() }.getOrNull()
+                                            syncToast = "正在同步..."
+                                            val res = runCatching { WhimCoreBridge.syncOnce(timeoutSec = 15) }.getOrNull()
                                             runCatching { pairedPeers = WhimCoreBridge.listPairedPeers() }
-                                            val health = runCatching { WhimCoreBridge.checkSyncHealth(activeProbe = true) }.getOrNull()
+                                            val health = runCatching { WhimCoreBridge.checkSyncHealth(activeProbe = pairedPeers.isNotEmpty()) }.getOrNull()
                                             if (health != null) syncHealth = health
                                             isSyncingNow = false
+                                            val mergedPart = if ((res?.notesMerged ?: 0) > 0) " · 合并 ${res!!.notesMerged} 条" else ""
                                             syncToast = when {
                                                 health != null && health.connected -> {
                                                     val peerLabel = health.peerName.ifEmpty { "局域网设备" }
                                                     val rttPart = if (health.rttMs > 0) " · ${health.rttMs}ms" else ""
-                                                    val mergePart = if ((res?.notesMerged ?: 0) > 0) " · 合并 ${res!!.notesMerged} 条" else ""
-                                                    "已同步 · $peerLabel$rttPart$mergePart"
+                                                    "已同步 · $peerLabel$rttPart$mergedPart"
+                                                }
+                                                health?.cloud?.enabled == true && health.cloud.lastError.isEmpty() -> {
+                                                    "R2 云端增量同步完成$mergedPart"
+                                                }
+                                                health?.cloud?.enabled == true && health.cloud.lastError.isNotEmpty() -> {
+                                                    "R2 同步失败：${health.cloud.lastError}"
                                                 }
                                                 health?.state == "wrong_code" -> "配对码不匹配，请在同步设置中核对"
                                                 res != null && res.peers.isNotEmpty() -> res.peers.first().message

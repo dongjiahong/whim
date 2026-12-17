@@ -80,7 +80,7 @@ func Markdown(st *store.Store, f model.ListFilter, outDir string) (*Result, erro
 		sb.WriteString(fmt.Sprintf("# %s\n\n", day))
 		for _, n := range dayNotes {
 			ts := time.UnixMilli(n.CreatedAt).Format("15:04")
-			sb.WriteString(fmt.Sprintf("### %s\n\n", ts))
+			sb.WriteString(fmt.Sprintf("### %s · [在 Whim 中打开](whim://note/%s)\n\n", ts, n.ID))
 
 			body := strings.TrimSpace(n.Content)
 			var trailing []string

@@ -154,9 +154,15 @@ final class WhimStoreVM: ObservableObject {
         return [migrated]
     }
 
-    // Undo delete toast
+    // Undo delete toast & lightweight feedback
     @Published var lastDeletedNoteId: String? = nil
+    @Published var toastMessage: String? = nil
+    @Published var highlightedNoteId: String? = nil
+    @Published var pendingScrollNoteId: String? = nil
+    @Published var pendingOpenThreadNote: WhimNote? = nil
     private var undoDismissTask: DispatchWorkItem?
+    private var toastDismissTask: DispatchWorkItem?
+    private var highlightDismissTask: DispatchWorkItem?
     private var searchDebounceTask: DispatchWorkItem?
     private var syncDebounceTask: DispatchWorkItem?
     private var nextCursor: WhimNoteCursor? = nil
@@ -674,6 +680,129 @@ final class WhimStoreVM: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 self?.reload()
                 self?.scheduleDebouncedSync()
+            }
+        }
+    }
+
+    static func noteURL(for id: String) -> String {
+        "whim://note/\(id)"
+    }
+
+    static func markdownLink(for note: WhimNote) -> String {
+        let url = noteURL(for: note.id)
+        var text = note.content
+        text = text.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(^|\s)#[^\s#]+"#, with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "[", with: "")
+            .replacingOccurrences(of: "]", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let label: String
+        if text.isEmpty {
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd HH:mm"
+            label = "Whim \(f.string(from: Date(timeIntervalSince1970: TimeInterval(note.createdAt) / 1000.0)))"
+        } else if text.count > 28 {
+            label = String(text.prefix(28)) + "…"
+        } else {
+            label = text
+        }
+        return "[\(label)](\(url))"
+    }
+
+    func showToast(_ message: String) {
+        toastDismissTask?.cancel()
+        toastMessage = message
+        let task = DispatchWorkItem { [weak self] in
+            self?.toastMessage = nil
+        }
+        toastDismissTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: task)
+    }
+
+    func copyNoteLink(_ note: WhimNote) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Self.noteURL(for: note.id), forType: .string)
+        showToast("已复制笔记链接")
+    }
+
+    func copyNoteMarkdownLink(_ note: WhimNote) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Self.markdownLink(for: note), forType: .string)
+        showToast("已复制 Markdown 链接")
+    }
+
+    func openDeepLink(_ url: URL) {
+        guard url.scheme?.lowercased() == "whim" else { return }
+        let host = (url.host ?? "").lowercased()
+        let pathParts = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        var noteId: String? = nil
+
+        if host == "note" || host == "notes" {
+            noteId = pathParts.first
+        } else if host == "open" || host.isEmpty {
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let qid = comps.queryItems?.first(where: { $0.name == "id" || $0.name == "note" })?.value,
+               !qid.isEmpty {
+                noteId = qid
+            } else if pathParts.count >= 2 && (pathParts[0].lowercased() == "note" || pathParts[0].lowercased() == "notes") {
+                noteId = pathParts[1]
+            }
+        }
+
+        guard let targetId = noteId?.trimmingCharacters(in: .whitespacesAndNewlines), !targetId.isEmpty else {
+            return
+        }
+
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            do {
+                let fetched = try CoreBridge.shared.getNote(id: targetId)
+                var parentNote: WhimNote? = nil
+                if let pid = fetched.parentId, !pid.isEmpty {
+                    parentNote = try? CoreBridge.shared.getNote(id: pid)
+                }
+                let displayTarget = parentNote ?? fetched
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    let hadFilters = !self.searchQuery.isEmpty || self.hasQuickFilters
+                    if !self.searchQuery.isEmpty { self.searchQuery = "" }
+                    if self.hasQuickFilters { self.resetQuickFilters() }
+
+                    let desiredTab: SidebarTab
+                    if displayTarget.deleted {
+                        desiredTab = .trash
+                    } else if !displayTarget.archived && self.activeTab == .all && self.displayedNotes.contains(where: { $0.id == displayTarget.id }) {
+                        desiredTab = .all
+                    } else {
+                        let date = Date(timeIntervalSince1970: TimeInterval(displayTarget.createdAt) / 1000.0)
+                        desiredTab = .day(self.dayFmt.string(from: date))
+                    }
+
+                    self.pendingScrollNoteId = displayTarget.id
+                    self.highlightDismissTask?.cancel()
+                    self.highlightedNoteId = displayTarget.id
+                    let clearHighlight = DispatchWorkItem { [weak self] in
+                        if self?.highlightedNoteId == displayTarget.id {
+                            self?.highlightedNoteId = nil
+                        }
+                    }
+                    self.highlightDismissTask = clearHighlight
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: clearHighlight)
+
+                    if let parent = parentNote {
+                        self.pendingOpenThreadNote = parent
+                    }
+
+                    if self.activeTab != desiredTab || hadFilters || !self.displayedNotes.contains(where: { $0.id == displayTarget.id }) {
+                        self.activeTab = desiredTab
+                        self.applyFilter()
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    self?.showToast("未找到该笔记或已被彻底删除")
+                }
             }
         }
     }
@@ -2089,6 +2218,7 @@ struct MainContentView: View {
                                                 note: note,
                                                 highlightQuery: vm.searchQuery,
                                                 isTrashMode: vm.activeTab == .trash,
+                                                isHighlighted: vm.highlightedNoteId == note.id,
                                                 repliesVersion: vm.repliesVersion,
                                                 onLoadReplies: { completion in vm.loadReplies(parentId: note.id, completion: completion) },
                                                 onTapTag: { path in
@@ -2098,6 +2228,8 @@ struct MainContentView: View {
                                                 onTapImages: { paths, idx in lightboxState = ImageLightboxState(paths: paths, initialIndex: idx) },
                                                 onToggleTask: { taskIdx in vm.toggleTaskCheckbox(note, taskIndex: taskIdx) },
                                                 onOpenThread: { threadParentNote = note },
+                                                onCopyLink: { vm.copyNoteLink(note) },
+                                                onCopyMarkdownLink: { vm.copyNoteMarkdownLink(note) },
                                                 onEdit: { editingNoteId = note.id },
                                                 onPin: { vm.togglePin(note) },
                                                 onArchive: { vm.toggleArchive(note) },
@@ -2107,6 +2239,7 @@ struct MainContentView: View {
                                             )
                                         }
                                     }
+                                    .id(note.id)
                                     .listRowSeparator(.hidden)
                                     .listRowBackground(Color.clear)
                                     .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 4))
@@ -2150,7 +2283,27 @@ struct MainContentView: View {
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
                         .onChange(of: vm.activeTab) { _, _ in
-                            scrollProxy.scrollTo("__feed_top__", anchor: .top)
+                            if vm.pendingScrollNoteId == nil {
+                                scrollProxy.scrollTo("__feed_top__", anchor: .top)
+                            }
+                        }
+                        .onChange(of: vm.pendingScrollNoteId) { _, targetId in
+                            guard let targetId, vm.displayedNotes.contains(where: { $0.id == targetId }) else { return }
+                            DispatchQueue.main.async {
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    scrollProxy.scrollTo(targetId, anchor: .center)
+                                }
+                                vm.pendingScrollNoteId = nil
+                            }
+                        }
+                        .onChange(of: vm.displayedNotes) { _, notes in
+                            guard let targetId = vm.pendingScrollNoteId, notes.contains(where: { $0.id == targetId }) else { return }
+                            DispatchQueue.main.async {
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    scrollProxy.scrollTo(targetId, anchor: .center)
+                                }
+                                vm.pendingScrollNoteId = nil
+                            }
                         }
                     }
                     }
@@ -2180,6 +2333,19 @@ struct MainContentView: View {
                 )
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(FlomoPalette.border(scheme), lineWidth: 1))
                 .padding(.bottom, 18)
+            } else if let toast = vm.toastMessage {
+                Text(toast)
+                    .font(.system(size: 13))
+                    .foregroundColor(FlomoPalette.textPrimary(scheme))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(FlomoPalette.card(scheme))
+                            .shadow(color: Color.black.opacity(0.45), radius: 14, y: 6)
+                    )
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(FlomoPalette.border(scheme), lineWidth: 1))
+                    .padding(.bottom, 18)
             }
 
             if showCommandPalette {
@@ -2243,6 +2409,11 @@ struct MainContentView: View {
                 },
                 onClose: { threadParentNote = nil }
             )
+        }
+        .onChange(of: vm.pendingOpenThreadNote) { _, note in
+            guard let note else { return }
+            threadParentNote = note
+            vm.pendingOpenThreadNote = nil
         }
         .sheet(isPresented: Binding(get: { renamingTagPath != nil }, set: { if !$0 { renamingTagPath = nil } })) {
             if let tagPath = renamingTagPath {
@@ -2707,6 +2878,8 @@ private struct CardHeaderActions: View {
     let archived: Bool
     let content: String
     var onOpenThread: (() -> Void)? = nil
+    var onCopyLink: (() -> Void)? = nil
+    var onCopyMarkdownLink: (() -> Void)? = nil
     let onEdit: () -> Void
     let onPin: () -> Void
     let onArchive: () -> Void
@@ -2748,6 +2921,12 @@ private struct CardHeaderActions: View {
                 Button("复制正文") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(content, forType: .string)
+                }
+                if let onCopyLink {
+                    Button("复制链接", action: onCopyLink)
+                }
+                if let onCopyMarkdownLink {
+                    Button("复制 Markdown 链接", action: onCopyMarkdownLink)
                 }
                 Divider()
                 Button("删除", role: .destructive, action: onDelete)
@@ -2851,12 +3030,15 @@ private struct FlomoNoteCard: View {
     let note: WhimNote
     var highlightQuery: String = ""
     var isTrashMode: Bool = false
+    var isHighlighted: Bool = false
     var repliesVersion: Int = 0
     var onLoadReplies: ((@escaping ([WhimNote]) -> Void) -> Void)? = nil
     let onTapTag: (String) -> Void
     let onTapImages: ([String], Int) -> Void
     var onToggleTask: ((Int) -> Void)? = nil
     var onOpenThread: (() -> Void)? = nil
+    var onCopyLink: (() -> Void)? = nil
+    var onCopyMarkdownLink: (() -> Void)? = nil
     let onEdit: () -> Void
     let onPin: () -> Void
     let onArchive: () -> Void
@@ -2941,6 +3123,8 @@ private struct FlomoNoteCard: View {
                         archived: note.archived,
                         content: note.content,
                         onOpenThread: onOpenThread,
+                        onCopyLink: onCopyLink,
+                        onCopyMarkdownLink: onCopyMarkdownLink,
                         onEdit: onEdit,
                         onPin: onPin,
                         onArchive: onArchive,
@@ -3134,6 +3318,12 @@ private struct FlomoNoteCard: View {
                 loadInlineRepliesIfNeeded()
             }
         }
+        .onAppear {
+            if isHighlighted { expanded = true }
+        }
+        .onChange(of: isHighlighted) { _, highlighted in
+            if highlighted { expanded = true }
+        }
         .padding(.horizontal, 18)
         .padding(.vertical, 15)
         .background(
@@ -3142,8 +3332,17 @@ private struct FlomoNoteCard: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(FlomoPalette.border(scheme), lineWidth: 0.6)
+                .stroke(
+                    isHighlighted ? FlomoPalette.accent(scheme) : FlomoPalette.border(scheme),
+                    lineWidth: isHighlighted ? 1.8 : 0.6
+                )
         )
+        .shadow(
+            color: isHighlighted ? FlomoPalette.accent(scheme).opacity(0.22) : .clear,
+            radius: isHighlighted ? 10 : 0,
+            y: 2
+        )
+        .animation(.easeInOut(duration: 0.25), value: isHighlighted)
         .onTapGesture(count: 2) {
             if !isTrashMode { onEdit() }
         }
@@ -3162,6 +3361,12 @@ private struct FlomoNoteCard: View {
                 Button("复制正文") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(note.content, forType: .string)
+                }
+                if let onCopyLink {
+                    Button("复制链接", action: onCopyLink)
+                }
+                if let onCopyMarkdownLink {
+                    Button("复制 Markdown 链接", action: onCopyMarkdownLink)
                 }
                 Divider()
                 Button("删除", role: .destructive, action: onDelete)
@@ -3249,6 +3454,8 @@ private struct DeckCardItemView: View {
                         archived: note.archived,
                         content: note.content,
                         onOpenThread: { onOpenThread(note) },
+                        onCopyLink: { vm.copyNoteLink(note) },
+                        onCopyMarkdownLink: { vm.copyNoteMarkdownLink(note) },
                         onEdit: { editingNoteId = note.id },
                         onPin: { vm.togglePin(note) },
                         onArchive: { vm.toggleArchive(note) },
@@ -3982,6 +4189,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     var statusPopover: NSPopover?
     var quickPanel: QuickCapturePanel?
     var mainWindow: NSWindow?
+    private var isBooted: Bool = false
+    private var pendingDeepLinkURL: URL? = nil
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if Bundle.main.bundleIdentifier != nil {
@@ -3991,6 +4200,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         vm.boot()
         setupMenuBar()
         setupMainWindow()
+        isBooted = true
+        if let url = pendingDeepLinkURL {
+            pendingDeepLinkURL = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.showMainWindow()
+                self?.vm.openDeepLink(url)
+            }
+        }
         GlobalHotKeyManager.shared.registerCmdShiftJ { [weak self] in
             self?.toggleQuickCapture()
         }
@@ -4002,6 +4219,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             Task { @MainActor in
                 self?.vm.syncNow()
             }
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first(where: { $0.scheme?.lowercased() == "whim" }) else { return }
+        if isBooted {
+            showMainWindow()
+            vm.openDeepLink(url)
+        } else {
+            pendingDeepLinkURL = url
         }
     }
 

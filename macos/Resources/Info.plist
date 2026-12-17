@@ -30,5 +30,18 @@
 	<string>Whim 使用局域网在您的 Mac 与 Android 设备之间进行对等同步。</string>
 	<key>NSUserNotificationAlertStyle</key>
 	<string>alert</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>com.whim.macos.url</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>whim</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

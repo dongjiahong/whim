@@ -97,6 +97,15 @@ func WhimUpdateNote(patchJSON *C.char) *C.char {
 	return okJSON(res)
 }
 
+//export WhimGetNote
+func WhimGetNote(id *C.char) *C.char {
+	res, err := mobile.GetNote(C.GoString(id))
+	if err != nil {
+		return errJSON(err)
+	}
+	return okJSON(res)
+}
+
 //export WhimListNotes
 func WhimListNotes(filterJSON *C.char) *C.char {
 	res, err := mobile.ListNotes(C.GoString(filterJSON))

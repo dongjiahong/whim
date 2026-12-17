@@ -531,6 +531,12 @@ final class CoreBridge {
         }
     }
 
+    func getNote(id: String) throws -> WhimNote {
+        try id.withCString { cId in
+            try decodeCString(WhimGetNote(UnsafeMutablePointer(mutating: cId)), as: WhimNote.self)
+        }
+    }
+
     func listNotes(
         query: String = "",
         tagPrefix: String = "",

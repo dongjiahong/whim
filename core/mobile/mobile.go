@@ -118,6 +118,20 @@ func UpdateNote(patchJSON string) (string, error) {
 	return string(b), err
 }
 
+// GetNote fetches a single note by ID as JSON model.Note.
+func GetNote(id string) (string, error) {
+	e, err := requireEngine()
+	if err != nil {
+		return "", err
+	}
+	note, err := e.Store.GetNote(id)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(note)
+	return string(b), err
+}
+
 // ListNotes queries notes with optional JSON model.ListFilter and returns JSON array.
 func ListNotes(filterJSON string) (string, error) {
 	e, err := requireEngine()

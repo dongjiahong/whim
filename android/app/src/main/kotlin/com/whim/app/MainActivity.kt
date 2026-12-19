@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -17,6 +18,7 @@ import android.util.LruCache
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -147,6 +149,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import com.whim.app.capture.QuickCaptureActivity
 import com.whim.app.capture.WhimWidgetProvider
+import com.whim.app.core.LocalNetworkPermission
 import com.whim.app.core.WhimAttachment
 import com.whim.app.core.WhimCoreBridge
 import com.whim.app.core.WhimListFilter
@@ -573,7 +576,23 @@ private fun FlomoMobileApp(
         }
     }
 
+    // Android 17 (API 37+) requires ACCESS_LOCAL_NETWORK for LAN discovery & sync.
+    val localNetworkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            scope.launch(Dispatchers.IO) {
+                WhimCoreBridge.refreshBroadcastAddrs(context)
+                runCatching { WhimCoreBridge.startPeerServer(8788) }
+            }
+            foregroundSyncTrigger++
+        }
+    }
+
     LaunchedEffect(Unit) {
+        if (LocalNetworkPermission.isRequired() && !LocalNetworkPermission.isGranted(context)) {
+            localNetworkLauncher.launch(LocalNetworkPermission.PERMISSION)
+        }
         refreshMetadata()
         delay(3000L)
         if (GitHubUpdater.shouldAutoCheck(context)) {
@@ -596,31 +615,54 @@ private fun FlomoMobileApp(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                exactAlarmGranted = DailyReviewScheduler.canScheduleExactAlarms(context)
-                notifPermissionGranted = DailyReviewReceiver.hasNotificationPermission(context)
-                reviewReminders = DailyReviewScheduler.getReminders(context)
-                // Tear down any half-open SSE socket from sleep/background and trigger immediate foreground sync
-                WhimCoreBridge.reconnectEvents()
-                reload()
-                foregroundSyncTrigger++
-            } else if (event == Lifecycle.Event.ON_STOP) {
-                scope.launch(Dispatchers.IO) {
-                    runCatching { WhimCoreBridge.flushBeforeSleep(timeoutSec = 8) }
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    if (LocalNetworkPermission.isGranted(context)) {
+                        scope.launch(Dispatchers.IO) {
+                            WhimCoreBridge.refreshBroadcastAddrs(context)
+                            runCatching { WhimCoreBridge.startPeerServer(8788) }
+                        }
+                    }
                 }
+                Lifecycle.Event.ON_RESUME -> {
+                    exactAlarmGranted = DailyReviewScheduler.canScheduleExactAlarms(context)
+                    notifPermissionGranted = DailyReviewReceiver.hasNotificationPermission(context)
+                    reviewReminders = DailyReviewScheduler.getReminders(context)
+                    if (LocalNetworkPermission.isGranted(context)) {
+                        scope.launch(Dispatchers.IO) {
+                            WhimCoreBridge.refreshBroadcastAddrs(context)
+                            runCatching { WhimCoreBridge.startPeerServer(8788) }
+                        }
+                    }
+                    // Tear down any half-open SSE socket from sleep/background and trigger immediate foreground sync
+                    WhimCoreBridge.reconnectEvents()
+                    reload()
+                    foregroundSyncTrigger++
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    scope.launch(Dispatchers.IO) {
+                        WhimCoreBridge.releaseMulticastLock()
+                        runCatching { WhimCoreBridge.flushBeforeSleep(timeoutSec = 8) }
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Reconnect SSE & sync immediately whenever Wi-Fi comes back online
+    // Reconnect SSE, update broadcast addrs & sync immediately whenever Wi-Fi comes back online
     DisposableEffect(context) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                WhimCoreBridge.refreshBroadcastAddrs(context)
                 WhimCoreBridge.reconnectEvents()
                 scope.launch { foregroundSyncTrigger++ }
+            }
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                WhimCoreBridge.refreshBroadcastAddrs(context)
             }
         }
         val registered = runCatching {

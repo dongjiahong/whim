@@ -28,14 +28,34 @@ object WhimCoreBridge {
     @Volatile
     private var initialized = false
 
+    @Volatile
+    private var appContext: Context? = null
+
     fun ensureInit(context: Context) {
-        if (initialized) return
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        if (initialized) {
+            refreshBroadcastAddrs(appCtx)
+            return
+        }
         synchronized(this) {
             if (initialized) return
-            val dataDir = File(context.applicationContext.filesDir, "whim_data").apply { mkdirs() }
+            val dataDir = File(appCtx.filesDir, "whim_data").apply { mkdirs() }
             val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
             Mobile.init(dataDir.absolutePath, deviceName)
             initialized = true
+        }
+        refreshBroadcastAddrs(appCtx)
+        if (LocalNetworkPermission.isGranted(appCtx)) {
+            runCatching { Mobile.startPeerServer(8788L) }
+        }
+    }
+
+    fun refreshBroadcastAddrs(context: Context? = appContext) {
+        val ctx = context?.applicationContext ?: return
+        runCatching {
+            val addrs = LocalNetworkHelper.getWifiBroadcastAddrs(ctx)
+            Mobile.setBroadcastAddrs(json.encodeToString(addrs))
         }
     }
 
@@ -108,13 +128,27 @@ object WhimCoreBridge {
         json.decodeFromString(raw)
     }
 
-    fun startPeerServer(port: Int = 8788): Int = Mobile.startPeerServer(port.toLong()).toInt()
+    fun startPeerServer(port: Int = 8788, acquireMulticastLock: Boolean = true): Int {
+        appContext?.let { ctx ->
+            refreshBroadcastAddrs(ctx)
+            if (acquireMulticastLock) {
+                LocalNetworkHelper.acquireMulticastLock(ctx)
+            }
+        }
+        return Mobile.startPeerServer(port.toLong()).toInt()
+    }
+
+    fun releaseMulticastLock() {
+        LocalNetworkHelper.releaseMulticastLock()
+    }
 
     fun stopPeerServer() {
         runCatching { Mobile.stopPeerServer() }
+        LocalNetworkHelper.releaseMulticastLock()
     }
 
     suspend fun syncOnce(timeoutSec: Int = 8): WhimSyncSummary = withContext(Dispatchers.IO) {
+        refreshBroadcastAddrs()
         val raw = Mobile.syncOnce(timeoutSec.toLong())
         json.decodeFromString(raw)
     }
@@ -135,6 +169,7 @@ object WhimCoreBridge {
     fun dataVersion(): Long = runCatching { Mobile.dataVersion() }.getOrDefault(0L)
 
     fun syncOnceBlocking(timeoutSec: Int = 8): WhimSyncSummary {
+        refreshBroadcastAddrs()
         val raw = Mobile.syncOnce(timeoutSec.toLong())
         return json.decodeFromString(raw)
     }
@@ -150,8 +185,15 @@ object WhimCoreBridge {
     }
 
     suspend fun discoverLAN(): List<WhimDiscoveredPeer> = withContext(Dispatchers.IO) {
+        refreshBroadcastAddrs()
         val raw = Mobile.discoverLAN()
         json.decodeFromString(raw)
+    }
+
+    fun getDisplayLocalAddr(port: Int = 8788): String {
+        val ip = appContext?.let { LocalNetworkHelper.getWifiLocalIp(it) }.orEmpty()
+        if (ip.isNotEmpty()) return "$ip:$port"
+        return getLocalAddr()
     }
 
     suspend fun pairAndSync(addr: String, remoteCode: String): WhimSyncSummary = withContext(Dispatchers.IO) {

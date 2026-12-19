@@ -6,6 +6,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -15,6 +16,40 @@ const (
 	discoverPrefix       = "WHIM/1 DISCOVER "
 	offerPrefix          = "WHIM/1 OFFER "
 )
+
+var (
+	extraBroadcastMu    sync.RWMutex
+	extraBroadcastAddrs []net.IP
+)
+
+// SetExtraBroadcastAddrs registers platform-supplied IPv4 directed broadcast addresses
+// (e.g. from Android ConnectivityManager.getLinkProperties) for platforms where
+// Go's net.Interfaces() is restricted by OS sandbox / SELinux policies.
+func SetExtraBroadcastAddrs(addrs []string) {
+	seen := make(map[string]struct{}, len(addrs))
+	parsed := make([]net.IP, 0, len(addrs))
+	for _, raw := range addrs {
+		ip := net.ParseIP(strings.TrimSpace(raw))
+		if ip == nil {
+			continue
+		}
+		ip4 := ip.To4()
+		if ip4 == nil || ip4.IsLoopback() || ip4.IsUnspecified() {
+			continue
+		}
+		key := ip4.String()
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		cp := make(net.IP, 4)
+		copy(cp, ip4)
+		parsed = append(parsed, cp)
+	}
+	extraBroadcastMu.Lock()
+	extraBroadcastAddrs = parsed
+	extraBroadcastMu.Unlock()
+}
 
 // DiscoveredPeer represents a peer discovered via LAN UDP broadcast.
 type DiscoveredPeer struct {
@@ -27,40 +62,50 @@ type DiscoveredPeer struct {
 // DirectedBroadcastAddrs computes per-interface IPv4 directed broadcast addresses
 // so mobile devices with cellular default routes still broadcast over Wi-Fi.
 func DirectedBroadcastAddrs() []net.IP {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return []net.IP{net.IPv4bcast}
-	}
 	seen := make(map[string]struct{})
 	var out []net.IP
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
+
+	extraBroadcastMu.RLock()
+	for _, ip := range extraBroadcastAddrs {
+		key := ip.String()
+		if _, ok := seen[key]; !ok {
+			seen[key] = struct{}{}
+			out = append(out, ip)
 		}
-		if iface.Flags&net.FlagBroadcast == 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok {
+	}
+	extraBroadcastMu.RUnlock()
+
+	ifaces, err := net.Interfaces()
+	if err == nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 				continue
 			}
-			ip4 := ipNet.IP.To4()
-			if ip4 == nil || len(ipNet.Mask) != 4 {
+			if iface.Flags&net.FlagBroadcast == 0 {
 				continue
 			}
-			bcast := make(net.IP, 4)
-			for i := 0; i < 4; i++ {
-				bcast[i] = ip4[i] | ^ipNet.Mask[i]
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
 			}
-			key := bcast.String()
-			if _, ok := seen[key]; !ok {
-				seen[key] = struct{}{}
-				out = append(out, bcast)
+			for _, a := range addrs {
+				ipNet, ok := a.(*net.IPNet)
+				if !ok {
+					continue
+				}
+				ip4 := ipNet.IP.To4()
+				if ip4 == nil || len(ipNet.Mask) != 4 {
+					continue
+				}
+				bcast := make(net.IP, 4)
+				for i := 0; i < 4; i++ {
+					bcast[i] = ip4[i] | ^ipNet.Mask[i]
+				}
+				key := bcast.String()
+				if _, ok := seen[key]; !ok {
+					seen[key] = struct{}{}
+					out = append(out, bcast)
+				}
 			}
 		}
 	}

@@ -308,3 +308,33 @@ func TestBidirectionalUnpairOnlineAndOfflineRePair(t *testing.T) {
 		t.Fatalf("expected android to have mac paired again, got %+v", andPeers)
 	}
 }
+
+func TestSetExtraBroadcastAddrs(t *testing.T) {
+	defer whimsync.SetExtraBroadcastAddrs(nil)
+
+	whimsync.SetExtraBroadcastAddrs([]string{
+		"192.168.5.255",
+		"192.168.5.255",
+		"10.0.0.255",
+		"not-an-ip",
+		"127.0.0.1",
+		"fe80::1",
+	})
+
+	addrs := whimsync.DirectedBroadcastAddrs()
+	found5 := 0
+	found10 := 0
+	for _, ip := range addrs {
+		switch ip.String() {
+		case "192.168.5.255":
+			found5++
+		case "10.0.0.255":
+			found10++
+		case "127.0.0.1":
+			t.Fatalf("loopback should not be included in DirectedBroadcastAddrs")
+		}
+	}
+	if found5 != 1 || found10 != 1 {
+		t.Fatalf("expected extra broadcast addrs deduplicated once each, got %v", addrs)
+	}
+}

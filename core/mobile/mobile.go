@@ -365,6 +365,19 @@ func SetManualPeers(addrsJSON string) error {
 	return e.SetManualPeers(addrs)
 }
 
+// SetBroadcastAddrs registers platform-supplied IPv4 directed broadcast addresses (JSON array)
+// so LAN discovery still reaches Wi-Fi peers on Android versions where net.Interfaces() is restricted.
+func SetBroadcastAddrs(addrsJSON string) error {
+	var addrs []string
+	if addrsJSON != "" {
+		if err := json.Unmarshal([]byte(addrsJSON), &addrs); err != nil {
+			return err
+		}
+	}
+	whimsync.SetExtraBroadcastAddrs(addrs)
+	return nil
+}
+
 // DiscoverLAN scans the local Wi-Fi network and returns JSON array of DiscoveredPeerInfo.
 func DiscoverLAN() (string, error) {
 	e, err := requireEngine()

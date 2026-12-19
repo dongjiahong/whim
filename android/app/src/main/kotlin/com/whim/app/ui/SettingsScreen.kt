@@ -7,7 +7,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -94,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.whim.app.capture.WhimWidgetProvider
+import com.whim.app.core.LocalNetworkPermission
 import com.whim.app.core.WhimBackupInfo
 import com.whim.app.core.WhimCloudSyncConfig
 import com.whim.app.core.WhimCoreBridge
@@ -1628,6 +1632,9 @@ private fun SyncSubPage(
     var isScanning by remember { mutableStateOf(false) }
     var isSyncing by remember { mutableStateOf(false) }
     var isPairing by remember { mutableStateOf(false) }
+    var localNetGranted by remember { mutableStateOf(LocalNetworkPermission.isGranted(context)) }
+    var selfPairCode by remember { mutableStateOf(runCatching { WhimCoreBridge.getPairCode() }.getOrDefault("")) }
+    var selfLocalAddr by remember { mutableStateOf(WhimCoreBridge.getDisplayLocalAddr()) }
 
     fun persistIgnored(next: Set<String>) {
         ignoredPeerIds = next
@@ -1636,13 +1643,33 @@ private fun SyncSubPage(
 
     suspend fun refreshAll(activeProbe: Boolean = false) {
         isScanning = true
+        localNetGranted = LocalNetworkPermission.isGranted(context)
+        selfLocalAddr = WhimCoreBridge.getDisplayLocalAddr()
+        if (localNetGranted) {
+            withContext(Dispatchers.IO) {
+                WhimCoreBridge.refreshBroadcastAddrs(context)
+                runCatching { WhimCoreBridge.startPeerServer(8788) }
+            }
+        }
         runCatching { onPairedPeersUpdated(WhimCoreBridge.listPairedPeers()) }
         runCatching { discoveredPeers = WhimCoreBridge.discoverLAN() }
         runCatching { onSyncHealthUpdated(WhimCoreBridge.checkSyncHealth(activeProbe = activeProbe)) }
         isScanning = false
     }
 
+    val localNetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        localNetGranted = granted || LocalNetworkPermission.isGranted(context)
+        if (localNetGranted) {
+            scope.launch { refreshAll(activeProbe = true) }
+        }
+    }
+
     LaunchedEffect(Unit) {
+        if (LocalNetworkPermission.isRequired() && !LocalNetworkPermission.isGranted(context)) {
+            localNetLauncher.launch(LocalNetworkPermission.PERMISSION)
+        }
         refreshAll(activeProbe = true)
     }
 
@@ -1703,6 +1730,36 @@ private fun SyncSubPage(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (!localNetGranted && LocalNetworkPermission.isRequired()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFFE5A03D).copy(alpha = 0.12f))
+                        .border(0.8.dp, Color(0xFFE5A03D).copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "未授予局域网访问权限，无法发现或连接电脑",
+                        style = t.meta,
+                        color = c.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "去授权",
+                        style = t.meta,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFE5A03D),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { localNetLauncher.launch(LocalNetworkPermission.PERMISSION) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
             if (syncStatus.isNotEmpty()) {
                 Box(
                     modifier = Modifier
@@ -1712,6 +1769,91 @@ private fun SyncSubPage(
                         .padding(horizontal = 14.dp, vertical = 9.dp)
                 ) {
                     Text(syncStatus, style = t.meta, color = c.accent)
+                }
+            }
+
+            // Card 0: This Phone's Pair Code (enables Mac -> Android discovery & pairing)
+            if (selfPairCode.length == 6) {
+                val formattedCode = "${selfPairCode.substring(0, 3)} ${selfPairCode.substring(3)}"
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(c.card)
+                        .border(0.8.dp, c.border, RoundedCornerShape(16.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("本机配对码", style = t.section, color = c.textPrimary)
+                        if (selfLocalAddr.isNotEmpty()) {
+                            Text(
+                                selfLocalAddr,
+                                style = t.meta,
+                                fontFamily = FontFamily.Monospace,
+                                color = c.textMuted
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(c.canvas)
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            formattedCode,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 2.sp,
+                            color = c.textPrimary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.card)
+                                    .border(0.8.dp, c.border, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("whim_pair_code", selfPairCode))
+                                        Toast.makeText(context, "已复制配对码", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("复制", style = t.meta, color = c.textPrimary)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.card)
+                                    .border(0.8.dp, c.border, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        runCatching { WhimCoreBridge.regeneratePairCode() }
+                                            .onSuccess {
+                                                selfPairCode = it
+                                                syncStatus = "已重新生成本机 6 位配对码"
+                                            }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("重置", style = t.meta, color = c.textSecondary)
+                            }
+                        }
+                    }
+                    Text(
+                        "前台运行时 Mac 也可在局域网发现本机，输入上方 6 位配对码即可反向配对。",
+                        style = t.meta,
+                        color = c.textMuted
+                    )
                 }
             }
 

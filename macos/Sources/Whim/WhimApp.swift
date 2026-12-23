@@ -1827,19 +1827,27 @@ struct FlomoComposerView: View {
                         activeTagQuery = nil
                         selectedTagIndex = 0
                         return true
+                    },
+                    onSelectionChange: {
+                        if editor.activeMentionQuery() != activeMentionQuery || editor.activeTagQuery() != activeTagQuery {
+                            refreshAutocomplete()
+                        }
                     }
                 )
                 .frame(height: editingNote != nil ? 320 : ((!attachments.isEmpty || markdown.count > 160) ? 260 : (isFocused || !markdown.isEmpty ? 156 : 112)))
             }
-
-            if showMentionBar, let q = activeMentionQuery {
-                NoteMentionSuggestionBar(
-                    query: q,
+            .background(
+                FloatingNoteMentionAnchor(
+                    editor: editor,
+                    isPresented: showMentionBar && isFocused,
+                    query: activeMentionQuery ?? "",
                     suggestions: mentionSuggestions,
                     selectedIndex: selectedMentionIndex,
                     onSelect: acceptMention
                 )
-            } else if !tagSuggestions.isEmpty {
+            )
+
+            if !showMentionBar && !tagSuggestions.isEmpty {
                 TagSuggestionBar(
                     suggestions: tagSuggestions,
                     selectedIndex: selectedTagIndex,
@@ -4199,6 +4207,7 @@ struct FloatingQuickCaptureView: View {
     @StateObject private var editor = InlineEditorController()
     @State private var markdown: String = UserDefaults.standard.string(forKey: "whim.quickCapture.draft") ?? ""
     @State private var attachments: [WhimAttachment] = []
+    @State private var isFocused: Bool = true
     @State private var isPinned: Bool = false
     @State private var activeTagQuery: String? = nil
     @State private var selectedTagIndex: Int = 0
@@ -4307,7 +4316,7 @@ struct FloatingQuickCaptureView: View {
                         refreshAutocomplete()
                         UserDefaults.standard.set(md, forKey: Self.draftStorageKey)
                     },
-                    onFocusChange: { _ in },
+                    onFocusChange: { focused in isFocused = focused },
                     onSubmit: submit,
                     onEscape: {
                         if showMentionBar {
@@ -4341,19 +4350,27 @@ struct FloatingQuickCaptureView: View {
                         activeTagQuery = nil
                         selectedTagIndex = 0
                         return true
+                    },
+                    onSelectionChange: {
+                        if editor.activeMentionQuery() != activeMentionQuery || editor.activeTagQuery() != activeTagQuery {
+                            refreshAutocomplete()
+                        }
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-
-            if showMentionBar, let q = activeMentionQuery {
-                NoteMentionSuggestionBar(
-                    query: q,
+            .background(
+                FloatingNoteMentionAnchor(
+                    editor: editor,
+                    isPresented: showMentionBar && isFocused,
+                    query: activeMentionQuery ?? "",
                     suggestions: mentionSuggestions,
                     selectedIndex: selectedMentionIndex,
                     onSelect: acceptMention
                 )
-            } else if !tagSuggestions.isEmpty {
+            )
+
+            if !showMentionBar && !tagSuggestions.isEmpty {
                 TagSuggestionBar(
                     suggestions: tagSuggestions,
                     selectedIndex: selectedTagIndex,

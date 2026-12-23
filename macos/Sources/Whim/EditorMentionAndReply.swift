@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Reusable horizontal `#tag` autocomplete suggestion bar shared across composers.
@@ -119,6 +120,200 @@ struct NoteMentionSuggestionBar: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(FlomoPalette.border(scheme), lineWidth: 0.9)
         )
+    }
+}
+
+/// Borderless non-activating panel so clicking a mention suggestion never steals focus from `WhimNSTextView`.
+private final class MentionFloatingPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Ensures clicking a suggestion row inside a non-activating panel fires on the very first click.
+private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// Manages a floating `NSPanel` anchored directly above (or below) the `@` trigger character in `WhimNSTextView`.
+@MainActor
+final class NoteMentionFloatingController {
+    private var panel: MentionFloatingPanel?
+    private weak var attachedParent: NSWindow?
+    private let panelWidth: CGFloat = 340
+
+    func update(
+        editor: InlineEditorController,
+        isPresented: Bool,
+        scheme: ColorScheme,
+        query: String,
+        suggestions: [WhimNote],
+        selectedIndex: Int,
+        onSelect: @escaping (WhimNote) -> Void
+    ) {
+        guard isPresented,
+              let parentWindow = editor.textView?.window,
+              let anchorRect = editor.activeMentionScreenRect() else {
+            hide()
+            return
+        }
+
+        let rootView = AnyView(
+            NoteMentionSuggestionBar(
+                query: query,
+                suggestions: suggestions,
+                selectedIndex: selectedIndex,
+                onSelect: onSelect
+            )
+            .frame(width: panelWidth)
+            .environment(\.colorScheme, scheme)
+        )
+
+        let activePanel: MentionFloatingPanel
+        if let existing = panel {
+            activePanel = existing
+        } else {
+            let p = MentionFloatingPanel(
+                contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: 120),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            p.isFloatingPanel = true
+            p.backgroundColor = .clear
+            p.isOpaque = false
+            p.hasShadow = true
+            p.hidesOnDeactivate = false
+            p.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+            panel = p
+            activePanel = p
+        }
+
+        activePanel.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+
+        let hostingView: FirstMouseHostingView<AnyView>
+        if let existingHost = activePanel.contentView as? FirstMouseHostingView<AnyView> {
+            existingHost.rootView = rootView
+            hostingView = existingHost
+        } else {
+            let host = FirstMouseHostingView(rootView: rootView)
+            host.translatesAutoresizingMaskIntoConstraints = true
+            activePanel.contentView = host
+            hostingView = host
+        }
+
+        hostingView.frame = NSRect(x: 0, y: 0, width: panelWidth, height: 260)
+        hostingView.layoutSubtreeIfNeeded()
+        let fittedHeight = max(60, min(260, ceil(hostingView.fittingSize.height)))
+        let panelSize = NSSize(width: panelWidth, height: fittedHeight)
+        hostingView.frame = NSRect(origin: .zero, size: panelSize)
+
+        let visibleFrame = parentWindow.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let gap: CGFloat = 6
+        let aboveY = anchorRect.maxY + gap
+        let belowY = anchorRect.minY - panelSize.height - gap
+
+        let originY: CGFloat
+        if aboveY + panelSize.height <= visibleFrame.maxY - 8 {
+            originY = aboveY
+        } else if belowY >= visibleFrame.minY + 8 {
+            originY = belowY
+        } else {
+            let roomAbove = visibleFrame.maxY - anchorRect.maxY
+            let roomBelow = anchorRect.minY - visibleFrame.minY
+            let preferred = roomAbove >= roomBelow ? aboveY : belowY
+            originY = min(max(visibleFrame.minY + 8, preferred), visibleFrame.maxY - panelSize.height - 8)
+        }
+
+        let originX = min(
+            max(visibleFrame.minX + 8, anchorRect.minX - 6),
+            visibleFrame.maxX - panelSize.width - 8
+        )
+
+        activePanel.setFrame(
+            NSRect(origin: NSPoint(x: round(originX), y: round(originY)), size: panelSize),
+            display: true
+        )
+
+        if attachedParent !== parentWindow {
+            if let oldParent = attachedParent {
+                oldParent.removeChildWindow(activePanel)
+            }
+            parentWindow.addChildWindow(activePanel, ordered: .above)
+            attachedParent = parentWindow
+        }
+
+        let targetLevel = NSWindow.Level(rawValue: max(parentWindow.level.rawValue + 1, NSWindow.Level.popUpMenu.rawValue))
+        if activePanel.level != targetLevel {
+            activePanel.level = targetLevel
+        }
+        if !activePanel.isVisible {
+            activePanel.orderFront(nil)
+        }
+    }
+
+    func hide() {
+        if let p = panel {
+            if let parent = attachedParent {
+                parent.removeChildWindow(p)
+            }
+            p.orderOut(nil)
+        }
+        attachedParent = nil
+    }
+}
+
+/// Zero-size SwiftUI anchor that presents `NoteMentionSuggestionBar` as a floating panel
+/// right next to the `@` caret (preferring above `@`, flipping below if near the top edge).
+struct FloatingNoteMentionAnchor: NSViewRepresentable {
+    @Environment(\.colorScheme) private var scheme
+    let editor: InlineEditorController
+    let isPresented: Bool
+    let query: String
+    let suggestions: [WhimNote]
+    let selectedIndex: Int
+    let onSelect: (WhimNote) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView(frame: .zero)
+        v.isHidden = true
+        return v
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        let controller = context.coordinator.controller
+        let editor = self.editor
+        let isPresented = self.isPresented
+        let scheme = self.scheme
+        let query = self.query
+        let suggestions = self.suggestions
+        let selectedIndex = self.selectedIndex
+        let onSelect = self.onSelect
+        DispatchQueue.main.async {
+            controller.update(
+                editor: editor,
+                isPresented: isPresented,
+                scheme: scheme,
+                query: query,
+                suggestions: suggestions,
+                selectedIndex: selectedIndex,
+                onSelect: onSelect
+            )
+        }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        let controller = coordinator.controller
+        DispatchQueue.main.async {
+            controller.hide()
+        }
+    }
+
+    final class Coordinator {
+        @MainActor lazy var controller = NoteMentionFloatingController()
     }
 }
 
@@ -258,6 +453,11 @@ struct InlineReplyEditorView: View {
                         return true
                     }
                     return false
+                },
+                onSelectionChange: {
+                    if editor.activeMentionQuery() != activeMentionQuery || editor.activeTagQuery() != activeTagQuery {
+                        refreshAutocomplete()
+                    }
                 }
             )
             .frame(height: !attachments.isEmpty ? 180 : 112)
@@ -270,15 +470,18 @@ struct InlineReplyEditorView: View {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .stroke(isFocused ? FlomoPalette.accent(scheme) : FlomoPalette.border(scheme), lineWidth: isFocused ? 1.2 : 0.9)
             )
-
-            if showMentionBar, let q = activeMentionQuery {
-                NoteMentionSuggestionBar(
-                    query: q,
+            .background(
+                FloatingNoteMentionAnchor(
+                    editor: editor,
+                    isPresented: showMentionBar && isFocused,
+                    query: activeMentionQuery ?? "",
                     suggestions: mentionSuggestions,
                     selectedIndex: selectedMentionIndex,
                     onSelect: acceptMention
                 )
-            } else if !tagSuggestions.isEmpty {
+            )
+
+            if !showMentionBar && !tagSuggestions.isEmpty {
                 TagSuggestionBar(
                     suggestions: tagSuggestions,
                     selectedIndex: selectedTagIndex,

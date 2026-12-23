@@ -1091,6 +1091,34 @@ final class InlineEditorController: ObservableObject {
         focus()
     }
 
+    /// Returns the screen-space rect of the active `@` trigger character (or current caret)
+    /// so floating autocomplete panels can anchor right above or below `@`.
+    func activeMentionScreenRect() -> NSRect? {
+        guard let tv = textView, let storage = tv.textStorage, tv.window != nil else { return nil }
+        if let tc = tv.textContainer, let lm = tv.layoutManager {
+            lm.ensureLayout(for: tc)
+        }
+        let sel = tv.selectedRange()
+        guard sel.location <= storage.length else { return nil }
+        let ns = storage.string as NSString
+        let lineRange = ns.lineRange(for: NSRange(location: sel.location, length: 0))
+        let beforeCaret = ns.substring(with: NSRange(location: lineRange.location, length: sel.location - lineRange.location))
+        let targetRange: NSRange
+        if let atRange = beforeCaret.range(of: "@", options: .backwards) {
+            let offsetInLine = (String(beforeCaret[..<atRange.lowerBound]) as NSString).length
+            let start = lineRange.location + offsetInLine
+            targetRange = NSRange(location: start, length: min(1, max(0, storage.length - start)))
+        } else {
+            targetRange = NSRange(location: sel.location, length: 0)
+        }
+        var actual = NSRange(location: 0, length: 0)
+        let rect = tv.firstRect(forCharacterRange: targetRange, actualRange: &actual)
+        if rect.height > 0, rect.origin.x.isFinite, rect.origin.y.isFinite {
+            return rect
+        }
+        return nil
+    }
+
     func replaceActiveTag(with fullTag: String) {
         guard let tv = textView, let storage = tv.textStorage else { return }
         let sel = tv.selectedRange()
@@ -1161,6 +1189,7 @@ struct InlineRichEditor: NSViewRepresentable {
     var onEscape: () -> Void
     var onNavigateSuggestion: ((Int) -> Bool)? = nil
     var onAcceptSuggestion: (() -> Bool)? = nil
+    var onSelectionChange: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -1222,6 +1251,7 @@ struct InlineRichEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
         if let tv = nsView.documentView as? WhimNSTextView {
             controller.textView = tv
             tv.applyTheme(isDark: isDark)
@@ -1233,7 +1263,7 @@ struct InlineRichEditor: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
-        let parent: InlineRichEditor
+        var parent: InlineRichEditor
         init(parent: InlineRichEditor) { self.parent = parent }
 
         func textDidChange(_ notification: Notification) {
@@ -1242,6 +1272,10 @@ struct InlineRichEditor: NSViewRepresentable {
             let (md, atts) = tv.serializeMarkdown()
             parent.onTextChange(md, atts)
             tv.ensureCaretVisible()
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            parent.onSelectionChange?()
         }
     }
 }

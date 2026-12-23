@@ -287,14 +287,7 @@ struct NoteThreadSheet: View {
 
             // Bottom rich reply composer (supports inline Cmd+V images, @ mentions & # tags)
             VStack(spacing: 8) {
-                if showMentionBar, let q = activeMentionQuery {
-                    NoteMentionSuggestionBar(
-                        query: q,
-                        suggestions: mentionSuggestions,
-                        selectedIndex: selectedMentionIndex,
-                        onSelect: acceptMention
-                    )
-                } else if !tagSuggestions.isEmpty {
+                if !showMentionBar && !tagSuggestions.isEmpty {
                     TagSuggestionBar(
                         suggestions: tagSuggestions,
                         selectedIndex: selectedTagIndex,
@@ -362,6 +355,11 @@ struct NoteThreadSheet: View {
                                 return true
                             }
                             return false
+                        },
+                        onSelectionChange: {
+                            if editor.activeMentionQuery() != activeMentionQuery || editor.activeTagQuery() != activeTagQuery {
+                                refreshAutocomplete()
+                            }
                         }
                     )
                     .frame(height: !attachments.isEmpty ? 160 : 92)
@@ -374,6 +372,16 @@ struct NoteThreadSheet: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(isFocused ? FlomoPalette.accent(scheme) : FlomoPalette.border(scheme), lineWidth: isFocused ? 1.2 : 1)
+                )
+                .background(
+                    FloatingNoteMentionAnchor(
+                        editor: editor,
+                        isPresented: showMentionBar && isFocused,
+                        query: activeMentionQuery ?? "",
+                        suggestions: mentionSuggestions,
+                        selectedIndex: selectedMentionIndex,
+                        onSelect: acceptMention
+                    )
                 )
 
                 HStack(spacing: 8) {

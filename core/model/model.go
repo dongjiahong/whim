@@ -230,6 +230,8 @@ type CloudSyncConfig struct {
 	IntervalSec        int    `json:"interval_sec"`
 	HasSecretAccessKey bool   `json:"has_secret_access_key,omitempty"`
 	HasEncryptionKey   bool   `json:"has_encryption_key,omitempty"`
+	ProxyEnabled       bool   `json:"proxy_enabled,omitempty"`
+	ProxyURL           string `json:"proxy_url,omitempty"`
 }
 
 // CloudSyncStatus reports the current state of Cloudflare R2 incremental cloud sync.

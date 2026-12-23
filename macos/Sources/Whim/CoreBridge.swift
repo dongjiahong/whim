@@ -157,6 +157,8 @@ struct WhimLivePeerStatus: Codable, Identifiable, Equatable {
 }
 
 struct WhimCloudSyncConfig: Codable, Equatable {
+    static let defaultProxyURL = "127.0.0.1:7890"
+
     var enabled: Bool
     var endpoint: String
     var bucket: String
@@ -169,6 +171,8 @@ struct WhimCloudSyncConfig: Codable, Equatable {
     var intervalSec: Int
     var hasSecretAccessKey: Bool
     var hasEncryptionKey: Bool
+    var proxyEnabled: Bool
+    var proxyUrl: String
 
     static let empty = WhimCloudSyncConfig(
         enabled: false,
@@ -182,7 +186,9 @@ struct WhimCloudSyncConfig: Codable, Equatable {
         autoFallback: true,
         intervalSec: 300,
         hasSecretAccessKey: false,
-        hasEncryptionKey: false
+        hasEncryptionKey: false,
+        proxyEnabled: false,
+        proxyUrl: WhimCloudSyncConfig.defaultProxyURL
     )
 
     enum CodingKeys: String, CodingKey {
@@ -194,6 +200,8 @@ struct WhimCloudSyncConfig: Codable, Equatable {
         case intervalSec = "interval_sec"
         case hasSecretAccessKey = "has_secret_access_key"
         case hasEncryptionKey = "has_encryption_key"
+        case proxyEnabled = "proxy_enabled"
+        case proxyUrl = "proxy_url"
     }
 
     init(
@@ -208,7 +216,9 @@ struct WhimCloudSyncConfig: Codable, Equatable {
         autoFallback: Bool = true,
         intervalSec: Int = 300,
         hasSecretAccessKey: Bool = false,
-        hasEncryptionKey: Bool = false
+        hasEncryptionKey: Bool = false,
+        proxyEnabled: Bool = false,
+        proxyUrl: String = WhimCloudSyncConfig.defaultProxyURL
     ) {
         self.enabled = enabled
         self.endpoint = endpoint
@@ -222,6 +232,8 @@ struct WhimCloudSyncConfig: Codable, Equatable {
         self.intervalSec = intervalSec
         self.hasSecretAccessKey = hasSecretAccessKey
         self.hasEncryptionKey = hasEncryptionKey
+        self.proxyEnabled = proxyEnabled
+        self.proxyUrl = proxyUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultProxyURL : proxyUrl
     }
 
     init(from decoder: Decoder) throws {
@@ -238,6 +250,9 @@ struct WhimCloudSyncConfig: Codable, Equatable {
         intervalSec = try c.decodeIfPresent(Int.self, forKey: .intervalSec) ?? 300
         hasSecretAccessKey = try c.decodeIfPresent(Bool.self, forKey: .hasSecretAccessKey) ?? !secretAccessKey.isEmpty
         hasEncryptionKey = try c.decodeIfPresent(Bool.self, forKey: .hasEncryptionKey) ?? !encryptionKey.isEmpty
+        proxyEnabled = try c.decodeIfPresent(Bool.self, forKey: .proxyEnabled) ?? false
+        let decodedProxy = try c.decodeIfPresent(String.self, forKey: .proxyUrl) ?? ""
+        proxyUrl = decodedProxy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultProxyURL : decodedProxy
     }
 }
 

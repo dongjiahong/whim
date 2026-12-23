@@ -28,6 +28,7 @@ const (
 	metaCloudSyncState  = "whim.cloud_sync_state"
 	cloudCompactEvery   = 50
 	cloudMagicHeader    = "WHM1"
+	defaultCloudProxyURL = "127.0.0.1:7890"
 )
 
 type r2DeltaPayload struct {
@@ -65,6 +66,7 @@ func defaultCloudSyncConfig() model.CloudSyncConfig {
 		Prefix:       "whim",
 		AutoFallback: true,
 		IntervalSec:  300,
+		ProxyURL:     defaultCloudProxyURL,
 	}
 }
 
@@ -82,6 +84,10 @@ func normalizeCloudSyncConfig(cfg model.CloudSyncConfig) model.CloudSyncConfig {
 	cfg.AccessKeyID = strings.TrimSpace(cfg.AccessKeyID)
 	cfg.SecretAccessKey = strings.TrimSpace(cfg.SecretAccessKey)
 	cfg.EncryptionKey = strings.TrimSpace(cfg.EncryptionKey)
+	cfg.ProxyURL = strings.TrimSpace(cfg.ProxyURL)
+	if cfg.ProxyURL == "" {
+		cfg.ProxyURL = defaultCloudProxyURL
+	}
 	if cfg.IntervalSec <= 0 {
 		cfg.IntervalSec = 300
 	}
@@ -91,6 +97,13 @@ func normalizeCloudSyncConfig(cfg model.CloudSyncConfig) model.CloudSyncConfig {
 	cfg.HasSecretAccessKey = cfg.SecretAccessKey != ""
 	cfg.HasEncryptionKey = cfg.EncryptionKey != ""
 	return cfg
+}
+
+func activeCloudProxyURL(cfg model.CloudSyncConfig) string {
+	if !cfg.ProxyEnabled {
+		return ""
+	}
+	return cfg.ProxyURL
 }
 
 func isCloudConfigured(cfg model.CloudSyncConfig) bool {
@@ -152,6 +165,12 @@ func (p *Peer) SaveCloudSyncConfig(cfg model.CloudSyncConfig) (model.CloudSyncCo
 	}
 	cfg = normalizeCloudSyncConfig(cfg)
 
+	if cfg.ProxyEnabled {
+		if _, err := parseProxyURL(cfg.ProxyURL); err != nil {
+			return cfg, err
+		}
+	}
+
 	if cfg.Enabled && !isCloudConfigured(cfg) {
 		return cfg, errors.New("请完整填写 Endpoint、Bucket、Access Key ID 和 Secret Access Key 后再启用云端同步")
 	}
@@ -202,7 +221,7 @@ func (p *Peer) TestCloudSync(ctx context.Context, cfg model.CloudSyncConfig) err
 		cfg.SecretAccessKey = existing.SecretAccessKey
 	}
 	cfg = normalizeCloudSyncConfig(cfg)
-	cli, err := newS3Client(cfg.Endpoint, cfg.Bucket, cfg.Region, cfg.AccessKeyID, cfg.SecretAccessKey)
+	cli, err := newS3Client(cfg.Endpoint, cfg.Bucket, cfg.Region, cfg.AccessKeyID, cfg.SecretAccessKey, activeCloudProxyURL(cfg))
 	if err != nil {
 		return err
 	}
@@ -314,7 +333,7 @@ func (p *Peer) syncCloudInternal(ctx context.Context, mode string) (model.SyncSu
 		return summary, errors.New("云端同步未启用或配置不完整")
 	}
 
-	cli, err := newS3Client(cfg.Endpoint, cfg.Bucket, cfg.Region, cfg.AccessKeyID, cfg.SecretAccessKey)
+	cli, err := newS3Client(cfg.Endpoint, cfg.Bucket, cfg.Region, cfg.AccessKeyID, cfg.SecretAccessKey, activeCloudProxyURL(cfg))
 	if err != nil {
 		p.recordCloudError(err)
 		return summary, err

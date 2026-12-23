@@ -29,7 +29,27 @@ type s3Client struct {
 	httpClient      *http.Client
 }
 
-func newS3Client(endpoint, bucket, region, accessKeyID, secretAccessKey string) (*s3Client, error) {
+func parseProxyURL(raw string) (*url.URL, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, nil
+	}
+	if !strings.Contains(s, "://") {
+		s = "http://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("代理地址格式无效，请填写如 127.0.0.1:7890")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+		return u, nil
+	default:
+		return nil, fmt.Errorf("不支持的代理协议 %q（仅支持 http/https/socks5）", u.Scheme)
+	}
+}
+
+func newS3Client(endpoint, bucket, region, accessKeyID, secretAccessKey, proxyURL string) (*s3Client, error) {
 	ep := strings.TrimSpace(endpoint)
 	ep = strings.TrimRight(ep, "/")
 	if ep == "" {
@@ -54,8 +74,18 @@ func newS3Client(endpoint, bucket, region, accessKeyID, secretAccessKey string) 
 	if region == "" {
 		region = "auto"
 	}
+	proxyFunc := http.ProxyFromEnvironment
+	if strings.TrimSpace(proxyURL) != "" {
+		pu, err := parseProxyURL(proxyURL)
+		if err != nil {
+			return nil, err
+		}
+		if pu != nil {
+			proxyFunc = http.ProxyURL(pu)
+		}
+	}
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Proxy: proxyFunc,
 		DialContext: (&net.Dialer{
 			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,

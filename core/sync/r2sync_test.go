@@ -211,3 +211,84 @@ func TestR2CloudSyncBidirectionalWithBlobsAndE2E(t *testing.T) {
 		t.Fatalf("expected decryption error with wrong passphrase, got nil")
 	}
 }
+
+func TestR2CloudSyncWithProxy(t *testing.T) {
+	s3 := newMockS3Server(t)
+
+	var proxyHits int
+	var mu sync.Mutex
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		proxyHits++
+		mu.Unlock()
+		outReq, err := http.NewRequestWithContext(r.Context(), r.Method, r.RequestURI, r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		outReq.Header = r.Header.Clone()
+		resp, err := http.DefaultTransport.RoundTrip(outReq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer proxySrv.Close()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	peer := NewPeer(st, "peer_proxy", "MacBook", "111111")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cfg := model.CloudSyncConfig{
+		Enabled:         true,
+		Endpoint:        s3.srv.URL,
+		Bucket:          "whim-bucket",
+		Region:          "auto",
+		Prefix:          "whim",
+		AccessKeyID:     "ak-test",
+		SecretAccessKey: "sk-test",
+		ProxyEnabled:    true,
+		ProxyURL:        strings.TrimPrefix(proxySrv.URL, "http://"),
+	}
+	if err := peer.TestCloudSync(ctx, cfg); err != nil {
+		t.Fatalf("TestCloudSync via proxy failed: %v", err)
+	}
+	mu.Lock()
+	hits := proxyHits
+	mu.Unlock()
+	if hits < 4 {
+		t.Fatalf("expected proxy to handle list/put/get/delete (>=4 hits), got %d", hits)
+	}
+
+	// Default proxy URL should be populated when empty.
+	saved, err := peer.SaveCloudSyncConfig(model.CloudSyncConfig{
+		Enabled: false,
+	})
+	if err != nil {
+		t.Fatalf("save default cfg: %v", err)
+	}
+	if saved.ProxyURL != defaultCloudProxyURL {
+		t.Fatalf("expected default proxy %q, got %q", defaultCloudProxyURL, saved.ProxyURL)
+	}
+
+	// Unsupported scheme should be rejected on save.
+	badCfg := cfg
+	badCfg.ProxyURL = "ftp" + "://127.0.0.1:7890"
+	if _, err := peer.SaveCloudSyncConfig(badCfg); err == nil {
+		t.Fatalf("expected error for unsupported proxy scheme")
+	}
+}

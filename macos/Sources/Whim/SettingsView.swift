@@ -1334,6 +1334,39 @@ struct SettingsModalView: View {
                             .labelsHidden()
                             .tint(FlomoPalette.accent(scheme))
                     }
+
+                    rowDivider
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Toggle("使用代理连接云端（仅 Mac 端）", isOn: $cloudDraft.proxyEnabled)
+                                .toggleStyle(.checkbox)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(FlomoPalette.textPrimary(scheme))
+                                .tint(FlomoPalette.accent(scheme))
+                            Spacer()
+                            Text("支持 HTTP / SOCKS5")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(FlomoPalette.textMuted(scheme))
+                        }
+
+                        TextField("127.0.0.1:7890", text: $cloudDraft.proxyUrl)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .foregroundColor(FlomoPalette.textPrimary(scheme))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(FlomoPalette.canvas(scheme))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(FlomoPalette.border(scheme), lineWidth: 1)
+                            )
+                            .disabled(!cloudDraft.proxyEnabled)
+                            .opacity(cloudDraft.proxyEnabled ? 1.0 : 0.55)
+                    }
                 }
             }
 
@@ -1385,7 +1418,9 @@ struct SettingsModalView: View {
                         ) {
                             let enc = JSONEncoder()
                             enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-                            if let data = try? enc.encode(cloudDraft), let str = String(data: data, encoding: .utf8) {
+                            var exportCfg = cloudDraft
+                            exportCfg.proxyEnabled = false
+                            if let data = try? enc.encode(exportCfg), let str = String(data: data, encoding: .utf8) {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(str, forType: .string)
                                 copiedCloudJSON = true

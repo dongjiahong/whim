@@ -522,8 +522,9 @@ final class WhimNSTextView: NSTextView {
         guard window?.firstResponder === self else {
             return super.performKeyEquivalent(with: event)
         }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.type == .keyDown,
-           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           flags == .command,
            let chars = event.charactersIgnoringModifiers?.lowercased() {
             switch chars {
             case "v":
@@ -541,17 +542,179 @@ final class WhimNSTextView: NSTextView {
             case "z":
                 undoManager?.undo()
                 return true
+            case "b":
+                toggleMarkdownWrap(prefix: "**", suffix: "**")
+                return true
+            case "i":
+                toggleMarkdownWrap(prefix: "*", suffix: "*")
+                return true
+            case "e":
+                toggleMarkdownWrap(prefix: "`", suffix: "`")
+                return true
+            case "l":
+                insertMarkdownLink()
+                return true
             default:
                 break
             }
         }
         if event.type == .keyDown,
-           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .shift],
-           event.charactersIgnoringModifiers?.lowercased() == "z" {
-            undoManager?.redo()
-            return true
+           flags == [.command, .shift],
+           let chars = event.charactersIgnoringModifiers?.lowercased() {
+            switch chars {
+            case "z":
+                undoManager?.redo()
+                return true
+            case "x":
+                toggleMarkdownWrap(prefix: "~~", suffix: "~~")
+                return true
+            case "c":
+                toggleMarkdownCodeBlock()
+                return true
+            default:
+                break
+            }
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    func applyUndoableReplacement(range: NSRange, with replacement: String, newSelection: NSRange) {
+        guard let storage = textStorage else { return }
+        guard shouldChangeText(in: range, replacementString: replacement) else { return }
+        let attr = NSAttributedString(string: replacement, attributes: defaultTypingAttrs())
+        storage.replaceCharacters(in: range, with: attr)
+        didChangeText()
+        let maxLen = storage.length
+        let safeLoc = min(max(0, newSelection.location), maxLen)
+        let safeLen = min(max(0, newSelection.length), maxLen - safeLoc)
+        setSelectedRange(NSRange(location: safeLoc, length: safeLen))
+        typingAttributes = defaultTypingAttrs()
+        highlightTags()
+        onContentChanged?()
+        ensureCaretVisible()
+    }
+
+    func toggleMarkdownWrap(prefix: String, suffix: String) {
+        let sel = selectedRange()
+        let ns = string as NSString
+        let pLen = (prefix as NSString).length
+        let sLen = (suffix as NSString).length
+
+        if sel.length == 0 {
+            // If cursor is already right between prefix and suffix, unwrap
+            if sel.location >= pLen && sel.location + sLen <= ns.length {
+                let before = ns.substring(with: NSRange(location: sel.location - pLen, length: pLen))
+                let after = ns.substring(with: NSRange(location: sel.location, length: sLen))
+                if before == prefix && after == suffix {
+                    let removeRange = NSRange(location: sel.location - pLen, length: pLen + sLen)
+                    applyUndoableReplacement(range: removeRange, with: "", newSelection: NSRange(location: sel.location - pLen, length: 0))
+                    return
+                }
+            }
+            applyUndoableReplacement(
+                range: sel,
+                with: prefix + suffix,
+                newSelection: NSRange(location: sel.location + pLen, length: 0)
+            )
+            return
+        }
+
+        let selected = ns.substring(with: sel)
+        // Case 1: Selected text itself starts with prefix and ends with suffix
+        if sel.length >= pLen + sLen, selected.hasPrefix(prefix), selected.hasSuffix(suffix) {
+            let inner = (selected as NSString).substring(with: NSRange(location: pLen, length: sel.length - pLen - sLen))
+            applyUndoableReplacement(
+                range: sel,
+                with: inner,
+                newSelection: NSRange(location: sel.location, length: (inner as NSString).length)
+            )
+            return
+        }
+
+        // Case 2: Surrounding characters immediately wrap the selection
+        if sel.location >= pLen && sel.location + sel.length + sLen <= ns.length {
+            let before = ns.substring(with: NSRange(location: sel.location - pLen, length: pLen))
+            let after = ns.substring(with: NSRange(location: sel.location + sel.length, length: sLen))
+            if before == prefix && after == suffix {
+                let outerRange = NSRange(location: sel.location - pLen, length: sel.length + pLen + sLen)
+                applyUndoableReplacement(
+                    range: outerRange,
+                    with: selected,
+                    newSelection: NSRange(location: sel.location - pLen, length: sel.length)
+                )
+                return
+            }
+        }
+
+        // Case 3: Wrap selected text and keep the inner text selected
+        let wrapped = prefix + selected + suffix
+        applyUndoableReplacement(
+            range: sel,
+            with: wrapped,
+            newSelection: NSRange(location: sel.location + pLen, length: sel.length)
+        )
+    }
+
+    func toggleMarkdownCodeBlock() {
+        let sel = selectedRange()
+        let ns = string as NSString
+        if sel.length == 0 {
+            let snippet = "```\n\n```"
+            applyUndoableReplacement(
+                range: sel,
+                with: snippet,
+                newSelection: NSRange(location: sel.location + 4, length: 0)
+            )
+            return
+        }
+        let selected = ns.substring(with: sel)
+        if selected.hasPrefix("```\n") && selected.hasSuffix("\n```") && sel.length >= 8 {
+            let inner = (selected as NSString).substring(with: NSRange(location: 4, length: sel.length - 8))
+            applyUndoableReplacement(
+                range: sel,
+                with: inner,
+                newSelection: NSRange(location: sel.location, length: (inner as NSString).length)
+            )
+            return
+        }
+        let wrapped = "```\n" + selected + "\n```"
+        applyUndoableReplacement(
+            range: sel,
+            with: wrapped,
+            newSelection: NSRange(location: sel.location + 4, length: sel.length)
+        )
+    }
+
+    func insertMarkdownLink() {
+        let sel = selectedRange()
+        let ns = string as NSString
+        if sel.length == 0 {
+            let snippet = "[](url)"
+            applyUndoableReplacement(
+                range: sel,
+                with: snippet,
+                newSelection: NSRange(location: sel.location + 1, length: 0)
+            )
+            return
+        }
+        let selected = ns.substring(with: sel)
+        let trimmed = selected.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("whim://") {
+            let snippet = "[](\(trimmed))"
+            applyUndoableReplacement(
+                range: sel,
+                with: snippet,
+                newSelection: NSRange(location: sel.location + 1, length: 0)
+            )
+        } else {
+            let snippet = "[\(selected)](url)"
+            let urlStart = sel.location + 1 + sel.length + 2
+            applyUndoableReplacement(
+                range: sel,
+                with: snippet,
+                newSelection: NSRange(location: urlStart, length: 3)
+            )
+        }
     }
 
     override func paste(_ sender: Any?) {
@@ -756,6 +919,11 @@ final class WhimNSTextView: NSTextView {
         options: [.anchorsMatchLines]
     )
 
+    private static let liveNoteLinkRegex = try! NSRegularExpression(
+        pattern: #"\[[^\]]+\]\(whim://note/[A-Za-z0-9_-]+\)"#,
+        options: []
+    )
+
     func applyTheme(isDark: Bool) {
         let changed = isDarkTheme != isDark
         isDarkTheme = isDark
@@ -788,8 +956,8 @@ final class WhimNSTextView: NSTextView {
         }
     }
 
-    /// Highlights `#tag/subtag` tokens using NSLayoutManager temporary attributes so textStorage
-    /// is never dirtied across fullRange on IME commit / Return (preventing scroll-to-top jumps).
+    /// Highlights `#tag/subtag` tokens and `[...](whim://note/...)` references using NSLayoutManager
+    /// temporary attributes so textStorage is never dirtied across fullRange on IME commit / Return.
     func highlightTags() {
         guard !hasMarkedText(), let storage = textStorage, let lm = layoutManager else { return }
         let fullRange = NSRange(location: 0, length: storage.length)
@@ -799,6 +967,12 @@ final class WhimNSTextView: NSTextView {
         let tagBg = isDarkTheme
             ? NSColor(red: 0.118, green: 0.165, blue: 0.227, alpha: 1.0)
             : NSColor(red: 0.918, green: 0.949, blue: 1.0, alpha: 1.0)
+        let linkFg = isDarkTheme
+            ? NSColor(red: 0.353, green: 0.659, blue: 0.467, alpha: 1.0)
+            : NSColor(red: 0.239, green: 0.486, blue: 0.333, alpha: 1.0)
+        let linkBg = isDarkTheme
+            ? NSColor(red: 0.353, green: 0.659, blue: 0.467, alpha: 0.15)
+            : NSColor(red: 0.239, green: 0.486, blue: 0.333, alpha: 0.12)
 
         lm.removeTemporaryAttribute(.foregroundColor, forCharacterRange: fullRange)
         lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
@@ -808,6 +982,11 @@ final class WhimNSTextView: NSTextView {
             let tagRange = m.range(at: 2)
             lm.addTemporaryAttribute(.foregroundColor, value: tagFg, forCharacterRange: tagRange)
             lm.addTemporaryAttribute(.backgroundColor, value: tagBg, forCharacterRange: tagRange)
+        }
+        let linkMatches = Self.liveNoteLinkRegex.matches(in: str, options: [], range: fullRange)
+        for m in linkMatches {
+            lm.addTemporaryAttribute(.foregroundColor, value: linkFg, forCharacterRange: m.range)
+            lm.addTemporaryAttribute(.backgroundColor, value: linkBg, forCharacterRange: m.range)
         }
         typingAttributes = defaultTypingAttrs()
     }
@@ -858,20 +1037,114 @@ final class InlineEditorController: ObservableObject {
     func focus() {
         textView?.window?.makeFirstResponder(textView)
     }
+
+    private static let triggerBoundaryChars = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "([{\"\'（【「『，。、；：！？,.;:!?-"))
+
+    /// Returns the active `#` tag query immediately preceding the caret, if valid.
+    func activeTagQuery() -> String? {
+        guard let tv = textView, let storage = tv.textStorage else { return nil }
+        let sel = tv.selectedRange()
+        guard sel.length == 0, sel.location <= storage.length else { return nil }
+        let ns = storage.string as NSString
+        let lineRange = ns.lineRange(for: NSRange(location: sel.location, length: 0))
+        let beforeCaret = ns.substring(with: NSRange(location: lineRange.location, length: sel.location - lineRange.location))
+        guard let hashRange = beforeCaret.range(of: "#", options: .backwards) else { return nil }
+        let tail = String(beforeCaret[beforeCaret.index(after: hashRange.lowerBound)...])
+        if tail.contains(where: { $0.isWhitespace || $0.isNewline }) { return nil }
+        if hashRange.lowerBound > beforeCaret.startIndex {
+            let prev = beforeCaret[beforeCaret.index(before: hashRange.lowerBound)]
+            guard prev.unicodeScalars.allSatisfy({ Self.triggerBoundaryChars.contains($0) }) else { return nil }
+        }
+        return tail
+    }
+
+    /// Returns the active `@` note-mention query immediately preceding the caret, ignoring email addresses.
+    func activeMentionQuery() -> String? {
+        guard let tv = textView, let storage = tv.textStorage else { return nil }
+        let sel = tv.selectedRange()
+        guard sel.length == 0, sel.location <= storage.length else { return nil }
+        let ns = storage.string as NSString
+        let lineRange = ns.lineRange(for: NSRange(location: sel.location, length: 0))
+        let beforeCaret = ns.substring(with: NSRange(location: lineRange.location, length: sel.location - lineRange.location))
+        guard let atRange = beforeCaret.range(of: "@", options: .backwards) else { return nil }
+        let tail = String(beforeCaret[beforeCaret.index(after: atRange.lowerBound)...])
+        if tail.contains(where: { $0.isWhitespace || $0.isNewline }) { return nil }
+        if atRange.lowerBound > beforeCaret.startIndex {
+            let prev = beforeCaret[beforeCaret.index(before: atRange.lowerBound)]
+            guard prev.unicodeScalars.allSatisfy({ Self.triggerBoundaryChars.contains($0) }) else { return nil }
+        }
+        return tail
+    }
+
+    func triggerMention() {
+        guard let tv = textView, let storage = tv.textStorage else { return }
+        let sel = tv.selectedRange()
+        var needsSpace = false
+        if sel.location > 0 && sel.location <= storage.length {
+            let prevStr = (storage.string as NSString).substring(with: NSRange(location: sel.location - 1, length: 1))
+            if let scalar = prevStr.unicodeScalars.first, !Self.triggerBoundaryChars.contains(scalar) {
+                needsSpace = true
+            }
+        }
+        tv.insertPlainTextAtCursor(needsSpace ? " @" : "@")
+        focus()
+    }
+
     func replaceActiveTag(with fullTag: String) {
         guard let tv = textView, let storage = tv.textStorage else { return }
         let sel = tv.selectedRange()
-        let prefix = (storage.string as NSString).substring(to: sel.location)
-        if let hashRange = prefix.range(of: "#", options: .backwards) {
-            let startIdx = prefix.distance(from: prefix.startIndex, to: hashRange.lowerBound)
+        guard sel.location <= storage.length else { return }
+        let ns = storage.string as NSString
+        let lineRange = ns.lineRange(for: NSRange(location: sel.location, length: 0))
+        let beforeCaret = ns.substring(with: NSRange(location: lineRange.location, length: sel.location - lineRange.location))
+        if let hashRange = beforeCaret.range(of: "#", options: .backwards) {
+            let offsetInLine = (String(beforeCaret[..<hashRange.lowerBound]) as NSString).length
+            let startIdx = lineRange.location + offsetInLine
             let replaceRange = NSRange(location: startIdx, length: sel.location - startIdx)
-            let attr = NSAttributedString(string: "#\(fullTag) ", attributes: tv.defaultTypingAttrs())
-            storage.replaceCharacters(in: replaceRange, with: attr)
-            tv.setSelectedRange(NSRange(location: startIdx + attr.length, length: 0))
-            tv.highlightTags()
-            tv.onContentChanged?()
-            tv.ensureCaretVisible()
+            let replacement = "#\(fullTag) "
+            tv.applyUndoableReplacement(
+                range: replaceRange,
+                with: replacement,
+                newSelection: NSRange(location: startIdx + (replacement as NSString).length, length: 0)
+            )
         }
+    }
+
+    /// Replaces `@<query>` with `[label](whim://note/<noteId>)` and selects `label` so the user can
+    /// immediately type to rename the display text (or press → to keep the default summary).
+    func replaceActiveMention(label: String, noteId: String) {
+        guard let tv = textView, let storage = tv.textStorage else { return }
+        let sel = tv.selectedRange()
+        guard sel.location <= storage.length else { return }
+        let ns = storage.string as NSString
+        let lineRange = ns.lineRange(for: NSRange(location: sel.location, length: 0))
+        let beforeCaret = ns.substring(with: NSRange(location: lineRange.location, length: sel.location - lineRange.location))
+        let cleanLabel = label
+            .replacingOccurrences(of: "[", with: "")
+            .replacingOccurrences(of: "]", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalLabel = cleanLabel.isEmpty ? "笔记链接" : cleanLabel
+        let replacement = "[\(finalLabel)](whim://note/\(noteId))"
+        let labelLen = (finalLabel as NSString).length
+
+        if let atRange = beforeCaret.range(of: "@", options: .backwards) {
+            let offsetInLine = (String(beforeCaret[..<atRange.lowerBound]) as NSString).length
+            let startIdx = lineRange.location + offsetInLine
+            let replaceRange = NSRange(location: startIdx, length: sel.location - startIdx)
+            tv.applyUndoableReplacement(
+                range: replaceRange,
+                with: replacement,
+                newSelection: NSRange(location: startIdx + 1, length: labelLen)
+            )
+        } else {
+            tv.applyUndoableReplacement(
+                range: sel,
+                with: replacement,
+                newSelection: NSRange(location: sel.location + 1, length: labelLen)
+            )
+        }
+        focus()
     }
 }
 

@@ -41,6 +41,11 @@ private enum MarkdownRenderCache {
         options: [.caseInsensitive]
     )
 
+    private static let inlineWhimURLRegex = try! NSRegularExpression(
+        pattern: #"whim://note/[A-Za-z0-9_-]+"#,
+        options: [.caseInsensitive]
+    )
+
     static func chunks(for text: String, scheme: ColorScheme, highlightQuery: String, taskOffset: Int) -> [MarkdownChunk] {
         let isDark = scheme == .dark
         let trimmedQ = highlightQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -129,6 +134,26 @@ private enum MarkdownRenderCache {
         }
     }
 
+    private static func applyMarkdownLinkStyles(to attr: inout AttributedString, scheme: ColorScheme) {
+        let whimFg = FlomoPalette.accent(scheme)
+        let whimBg = FlomoPalette.accentSoft(scheme)
+        let webFg = FlomoPalette.tagText(scheme)
+        let linkRuns: [(Range<AttributedString.Index>, URL)] = attr.runs.compactMap { run in
+            guard let url = run.link else { return nil }
+            return (run.range, url)
+        }
+        for (range, url) in linkRuns {
+            if url.scheme?.lowercased() == "whim" {
+                attr[range].foregroundColor = whimFg
+                attr[range].backgroundColor = whimBg
+                attr[range].underlineStyle = .single
+            } else {
+                attr[range].foregroundColor = webFg
+                attr[range].underlineStyle = .single
+            }
+        }
+    }
+
     private static func inlineAttributed(
         _ raw: String,
         size: CGFloat = 14.5,
@@ -150,6 +175,7 @@ private enum MarkdownRenderCache {
         if strikethrough {
             attr.strikethroughStyle = .single
         }
+        applyMarkdownLinkStyles(to: &attr, scheme: scheme)
         applyInlineTags(to: &attr, scheme: scheme)
         applyInlineURLs(to: &attr, scheme: scheme)
         applySearchHighlight(to: &attr, query: highlightQuery, scheme: scheme)
@@ -158,20 +184,43 @@ private enum MarkdownRenderCache {
 
     private static func applyInlineURLs(to attr: inout AttributedString, scheme: ColorScheme) {
         let plain = String(attr.characters)
-        guard plain.contains("http://") || plain.contains("https://") else { return }
+        let hasWeb = plain.contains("http://") || plain.contains("https://")
+        let hasWhim = plain.contains("whim://")
+        guard hasWeb || hasWhim else { return }
         let ns = plain as NSString
-        let matches = inlineURLRegex.matches(in: plain, options: [], range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return }
-        let linkColor = FlomoPalette.tagText(scheme)
-        for m in matches {
-            let raw = ns.substring(with: m.range)
-            guard let url = URL(string: raw),
-                  let swiftRange = Range(m.range, in: plain),
-                  let attrRange = Range(swiftRange, in: attr) else { continue }
-            if attr[attrRange].link == nil {
-                attr[attrRange].link = url
-                attr[attrRange].foregroundColor = linkColor
-                attr[attrRange].underlineStyle = .single
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        if hasWeb {
+            let matches = inlineURLRegex.matches(in: plain, options: [], range: fullRange)
+            let linkColor = FlomoPalette.tagText(scheme)
+            for m in matches {
+                let raw = ns.substring(with: m.range)
+                guard let url = URL(string: raw),
+                      let swiftRange = Range(m.range, in: plain),
+                      let attrRange = Range(swiftRange, in: attr) else { continue }
+                if attr[attrRange].link == nil {
+                    attr[attrRange].link = url
+                    attr[attrRange].foregroundColor = linkColor
+                    attr[attrRange].underlineStyle = .single
+                }
+            }
+        }
+
+        if hasWhim {
+            let matches = inlineWhimURLRegex.matches(in: plain, options: [], range: fullRange)
+            let whimFg = FlomoPalette.accent(scheme)
+            let whimBg = FlomoPalette.accentSoft(scheme)
+            for m in matches {
+                let raw = ns.substring(with: m.range)
+                guard let url = URL(string: raw),
+                      let swiftRange = Range(m.range, in: plain),
+                      let attrRange = Range(swiftRange, in: attr) else { continue }
+                if attr[attrRange].link == nil {
+                    attr[attrRange].link = url
+                    attr[attrRange].foregroundColor = whimFg
+                    attr[attrRange].backgroundColor = whimBg
+                    attr[attrRange].underlineStyle = .single
+                }
             }
         }
     }
@@ -354,6 +403,7 @@ struct MarkdownBlockView: View, Equatable {
     var taskOffset: Int = 0
     var onTapTag: ((String) -> Void)? = nil
     var onToggleTask: ((Int) -> Void)? = nil
+    var onOpenNoteLink: ((URL) -> Void)? = nil
 
     static func == (lhs: MarkdownBlockView, rhs: MarkdownBlockView) -> Bool {
         lhs.text == rhs.text &&
@@ -380,6 +430,10 @@ struct MarkdownBlockView: View, Equatable {
                                 }
                                 return .handled
                             }
+                            if url.scheme?.lowercased() == "whim", let onOpenNoteLink {
+                                onOpenNoteLink(url)
+                                return .handled
+                            }
                             return .systemAction
                         })
                 case .taskItem(_, let indentLevel, let taskIndex, let done, let attr):
@@ -389,7 +443,8 @@ struct MarkdownBlockView: View, Equatable {
                         attributed: attr,
                         interactive: onToggleTask != nil,
                         onToggle: { onToggleTask?(taskIndex) },
-                        onTapTag: onTapTag
+                        onTapTag: onTapTag,
+                        onOpenNoteLink: onOpenNoteLink
                     )
                 case .codeBlock(_, let lang, let code):
                     MarkdownCodeBlockCard(lang: lang, code: code)
@@ -407,6 +462,7 @@ private struct MarkdownTaskRow: View {
     let interactive: Bool
     let onToggle: () -> Void
     let onTapTag: ((String) -> Void)?
+    let onOpenNoteLink: ((URL) -> Void)?
 
     @State private var isHovered: Bool = false
 
@@ -473,6 +529,10 @@ private struct MarkdownTaskRow: View {
                         if !decoded.isEmpty {
                             onTapTag?(decoded)
                         }
+                        return .handled
+                    }
+                    if url.scheme?.lowercased() == "whim", let onOpenNoteLink {
+                        onOpenNoteLink(url)
                         return .handled
                     }
                     return .systemAction

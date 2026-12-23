@@ -30,6 +30,7 @@ swiftc -O -whole-module-optimization -parse-as-library \
   "$MAC_DIR/Sources/Whim/NoteThreadSheet.swift" \
   "$MAC_DIR/Sources/Whim/TagRenameSheet.swift" \
   "$MAC_DIR/Sources/Whim/InlineRichEditor.swift" \
+  "$MAC_DIR/Sources/Whim/EditorMentionAndReply.swift" \
   "$MAC_DIR/Sources/Whim/MarkdownBlockView.swift" \
   "$MAC_DIR/Sources/Whim/Updater.swift" \
   "$MAC_DIR/Sources/Whim/SettingsView.swift" \

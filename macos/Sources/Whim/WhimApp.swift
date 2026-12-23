@@ -688,26 +688,29 @@ final class WhimStoreVM: ObservableObject {
         "whim://note/\(id)"
     }
 
-    static func markdownLink(for note: WhimNote) -> String {
-        let url = noteURL(for: note.id)
+    static func noteLabel(for note: WhimNote) -> String {
         var text = note.content
         text = text.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\[([^\]]+)\]\(whim://[^)]*\)"#, with: "$1", options: .regularExpression)
         text = text.replacingOccurrences(of: #"(^|\s)#[^\s#]+"#, with: " ", options: .regularExpression)
         text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: "[", with: "")
             .replacingOccurrences(of: "]", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let label: String
         if text.isEmpty {
             let f = DateFormatter()
             f.dateFormat = "yyyy-MM-dd HH:mm"
-            label = "Whim \(f.string(from: Date(timeIntervalSince1970: TimeInterval(note.createdAt) / 1000.0)))"
+            return "Whim \(f.string(from: Date(timeIntervalSince1970: TimeInterval(note.createdAt) / 1000.0)))"
         } else if text.count > 28 {
-            label = String(text.prefix(28)) + "…"
+            return String(text.prefix(28)) + "…"
         } else {
-            label = text
+            return text
         }
-        return "[\(label)](\(url))"
+    }
+
+    static func markdownLink(for note: WhimNote) -> String {
+        let url = noteURL(for: note.id)
+        return "[\(noteLabel(for: note))](\(url))"
     }
 
     func showToast(_ message: String) {
@@ -891,6 +894,48 @@ final class WhimStoreVM: ObservableObject {
                     self?.syncNow()
                 }
                 completion(created)
+            }
+        }
+    }
+
+    func editReply(id: String, content: String, attachments: [WhimAttachment] = [], completion: @escaping (WhimNote?) -> Void) {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty else {
+            completion(nil)
+            return
+        }
+        ioQueue.async { [weak self] in
+            do {
+                let updated = try CoreBridge.shared.updateNote(id: id, content: trimmed, attachments: attachments)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.repliesVersion += 1
+                    self.refreshMetadata()
+                    self.scheduleDebouncedSync()
+                    completion(updated)
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    self?.syncMessage = "更新追记失败: \(error.localizedDescription)"
+                    completion(nil)
+                }
+            }
+        }
+    }
+
+    func searchNotesForMention(query: String, excludeId: String? = nil, completion: @escaping ([WhimNote]) -> Void) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        ioQueue.async {
+            let page = try? CoreBridge.shared.listNotesPage(query: trimmed, limit: 8)
+            var items = page?.notes ?? []
+            if let excludeId, !excludeId.isEmpty {
+                items.removeAll { $0.id == excludeId }
+            }
+            if items.count > 6 {
+                items = Array(items.prefix(6))
+            }
+            DispatchQueue.main.async {
+                completion(items)
             }
         }
     }
@@ -1670,17 +1715,15 @@ struct FlomoComposerView: View {
     @State private var markdown: String = ""
     @State private var attachments: [WhimAttachment] = []
     @State private var isFocused: Bool = false
+    @State private var activeTagQuery: String? = nil
     @State private var selectedTagIndex: Int = 0
+    @State private var activeMentionQuery: String? = nil
+    @State private var mentionSuggestions: [WhimNote] = []
+    @State private var selectedMentionIndex: Int = 0
+    @State private var mentionDismissed: Bool = false
 
     private var canSubmit: Bool {
         !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
-    }
-
-    private var activeTagQuery: String? {
-        guard let idx = markdown.lastIndex(of: "#") else { return nil }
-        let tail = String(markdown[markdown.index(after: idx)...])
-        if tail.contains(where: { $0.isWhitespace || $0.isNewline }) { return nil }
-        return tail
     }
 
     private var tagSuggestions: [String] {
@@ -1688,11 +1731,51 @@ struct FlomoComposerView: View {
         return vm.allFlatTags.filter { q.isEmpty || $0.localizedCaseInsensitiveContains(q) }.prefix(6).map { $0 }
     }
 
+    private var showMentionBar: Bool {
+        activeMentionQuery != nil && !mentionDismissed
+    }
+
+    private func refreshAutocomplete() {
+        let mQuery = editor.activeMentionQuery()
+        if let mQuery {
+            if mQuery != activeMentionQuery {
+                mentionDismissed = false
+                selectedMentionIndex = 0
+            }
+            activeMentionQuery = mQuery
+            activeTagQuery = nil
+            vm.searchNotesForMention(query: mQuery, excludeId: editingNote?.id) { items in
+                if self.activeMentionQuery == mQuery {
+                    self.mentionSuggestions = items
+                    self.selectedMentionIndex = 0
+                }
+            }
+            return
+        }
+        activeMentionQuery = nil
+        mentionSuggestions = []
+        mentionDismissed = false
+
+        let tQuery = editor.activeTagQuery()
+        if tQuery != activeTagQuery {
+            selectedTagIndex = 0
+        }
+        activeTagQuery = tQuery
+    }
+
+    private func acceptMention(_ note: WhimNote) {
+        let label = WhimStoreVM.noteLabel(for: note)
+        editor.replaceActiveMention(label: label, noteId: note.id)
+        activeMentionQuery = nil
+        mentionSuggestions = []
+        selectedMentionIndex = 0
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 if markdown.isEmpty {
-                    Text("现在的想法是...（直接 ⌘V 可在光标处插入图片）")
+                    Text("现在的想法是...（@ 引用笔记，⌘V 光标处贴图）")
                         .font(.system(size: 14))
                         .foregroundColor(FlomoPalette.textMuted(scheme))
                         .padding(.top, 5)
@@ -1708,22 +1791,40 @@ struct FlomoComposerView: View {
                     onTextChange: { md, atts in
                         markdown = md
                         attachments = atts
-                        selectedTagIndex = 0
+                        refreshAutocomplete()
                     },
                     onFocusChange: { focused in isFocused = focused },
                     onSubmit: submit,
-                    onEscape: { onFinishEdit?() },
+                    onEscape: {
+                        if showMentionBar {
+                            mentionDismissed = true
+                        } else if activeTagQuery != nil {
+                            activeTagQuery = nil
+                        } else {
+                            onFinishEdit?()
+                        }
+                    },
                     onNavigateSuggestion: { delta in
+                        if showMentionBar, !mentionSuggestions.isEmpty {
+                            selectedMentionIndex = (selectedMentionIndex + delta + mentionSuggestions.count) % mentionSuggestions.count
+                            return true
+                        }
                         let items = tagSuggestions
                         guard !items.isEmpty else { return false }
                         selectedTagIndex = (selectedTagIndex + delta + items.count) % items.count
                         return true
                     },
                     onAcceptSuggestion: {
+                        if showMentionBar, !mentionSuggestions.isEmpty {
+                            let safeIdx = min(max(0, selectedMentionIndex), mentionSuggestions.count - 1)
+                            acceptMention(mentionSuggestions[safeIdx])
+                            return true
+                        }
                         let items = tagSuggestions
                         guard !items.isEmpty else { return false }
                         let safeIdx = min(max(0, selectedTagIndex), items.count - 1)
                         editor.replaceActiveTag(with: items[safeIdx])
+                        activeTagQuery = nil
                         selectedTagIndex = 0
                         return true
                     }
@@ -1731,36 +1832,32 @@ struct FlomoComposerView: View {
                 .frame(height: editingNote != nil ? 320 : ((!attachments.isEmpty || markdown.count > 160) ? 260 : (isFocused || !markdown.isEmpty ? 156 : 112)))
             }
 
-            if !tagSuggestions.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(Array(tagSuggestions.enumerated()), id: \.element) { idx, tag in
-                            let active = idx == min(selectedTagIndex, tagSuggestions.count - 1)
-                            Button {
-                                editor.replaceActiveTag(with: tag)
-                                selectedTagIndex = 0
-                            } label: {
-                                Text("#\(tag)")
-                                    .font(.system(size: 12, weight: active ? .medium : .regular))
-                                    .foregroundColor(active ? .white : FlomoPalette.tagText(scheme))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(active ? FlomoPalette.accent(scheme) : FlomoPalette.tagBg(scheme))
-                                    )
-                                    .whimClickable(cornerRadius: 5, hoverFill: false)
-                            }
-                            .buttonStyle(WhimTactileButtonStyle(cornerRadius: 5))
-                        }
+            if showMentionBar, let q = activeMentionQuery {
+                NoteMentionSuggestionBar(
+                    query: q,
+                    suggestions: mentionSuggestions,
+                    selectedIndex: selectedMentionIndex,
+                    onSelect: acceptMention
+                )
+            } else if !tagSuggestions.isEmpty {
+                TagSuggestionBar(
+                    suggestions: tagSuggestions,
+                    selectedIndex: selectedTagIndex,
+                    onSelect: { tag in
+                        editor.replaceActiveTag(with: tag)
+                        activeTagQuery = nil
+                        selectedTagIndex = 0
                     }
-                }
+                )
             }
 
             HStack(spacing: 6) {
                 toolbarIcon("number", help: "插入标签 (#)") {
                     editor.insertSnippet(markdown.isEmpty || markdown.hasSuffix(" ") || markdown.hasSuffix("\n") ? "#" : " #")
                     editor.focus()
+                }
+                toolbarIcon("at", help: "引用其他笔记 (@)") {
+                    editor.triggerMention()
                 }
                 toolbarIcon("photo", help: "从本地选择图片插入光标处（剪贴板图片直接 ⌘V）") {
                     editor.pickImageFromFinder()
@@ -2220,12 +2317,20 @@ struct MainContentView: View {
                                                 isTrashMode: vm.activeTab == .trash,
                                                 isHighlighted: vm.highlightedNoteId == note.id,
                                                 repliesVersion: vm.repliesVersion,
+                                                allFlatTags: vm.allFlatTags,
                                                 onLoadReplies: { completion in vm.loadReplies(parentId: note.id, completion: completion) },
+                                                onEditReply: { replyId, newContent, newAtts, completion in
+                                                    vm.editReply(id: replyId, content: newContent, attachments: newAtts, completion: completion)
+                                                },
+                                                onSearchMention: { q, exId, completion in
+                                                    vm.searchNotesForMention(query: q, excludeId: exId, completion: completion)
+                                                },
                                                 onTapTag: { path in
                                                     vm.activeTab = .tag(path)
                                                     vm.applyFilter()
                                                 },
                                                 onTapImages: { paths, idx in lightboxState = ImageLightboxState(paths: paths, initialIndex: idx) },
+                                                onOpenNoteLink: { url in vm.openDeepLink(url) },
                                                 onToggleTask: { taskIdx in vm.toggleTaskCheckbox(note, taskIndex: taskIdx) },
                                                 onOpenThread: { threadParentNote = note },
                                                 onCopyLink: { vm.copyNoteLink(note) },
@@ -2406,6 +2511,10 @@ struct MainContentView: View {
                 },
                 onTapImages: { paths, idx in
                     lightboxState = ImageLightboxState(paths: paths, initialIndex: idx)
+                },
+                onOpenNoteLink: { url in
+                    threadParentNote = nil
+                    vm.openDeepLink(url)
                 },
                 onClose: { threadParentNote = nil }
             )
@@ -2965,6 +3074,7 @@ struct FlomoNoteCardBody: View, Equatable {
     let onTapTag: (String) -> Void
     let onTapImages: ([String], Int) -> Void
     var onToggleTask: ((Int) -> Void)? = nil
+    var onOpenNoteLink: ((URL) -> Void)? = nil
 
     static func == (lhs: FlomoNoteCardBody, rhs: FlomoNoteCardBody) -> Bool {
         lhs.noteId == rhs.noteId &&
@@ -3011,7 +3121,8 @@ struct FlomoNoteCardBody: View, Equatable {
                         highlightQuery: highlightQuery,
                         taskOffset: entry.taskOffset,
                         onTapTag: onTapTag,
-                        onToggleTask: onToggleTask
+                        onToggleTask: onToggleTask,
+                        onOpenNoteLink: onOpenNoteLink
                     )
                     .equatable()
                 case .image(_, _, let path):
@@ -3032,9 +3143,13 @@ private struct FlomoNoteCard: View {
     var isTrashMode: Bool = false
     var isHighlighted: Bool = false
     var repliesVersion: Int = 0
+    var allFlatTags: [String] = []
     var onLoadReplies: ((@escaping ([WhimNote]) -> Void) -> Void)? = nil
+    var onEditReply: ((String, String, [WhimAttachment], @escaping (WhimNote?) -> Void) -> Void)? = nil
+    var onSearchMention: ((String, String?, @escaping ([WhimNote]) -> Void) -> Void)? = nil
     let onTapTag: (String) -> Void
     let onTapImages: ([String], Int) -> Void
+    var onOpenNoteLink: ((URL) -> Void)? = nil
     var onToggleTask: ((Int) -> Void)? = nil
     var onOpenThread: (() -> Void)? = nil
     var onCopyLink: (() -> Void)? = nil
@@ -3050,6 +3165,7 @@ private struct FlomoNoteCard: View {
     @State private var naturalHeight: CGFloat = 0
     @State private var inlineReplies: [WhimNote] = []
     @State private var loadingReplies: Bool = false
+    @State private var editingReplyId: String? = nil
 
     private static let maxCollapsedHeight: CGFloat = 190
 
@@ -3141,7 +3257,8 @@ private struct FlomoNoteCard: View {
                 highlightQuery: highlightQuery,
                 onTapTag: onTapTag,
                 onTapImages: onTapImages,
-                onToggleTask: isTrashMode ? nil : onToggleTask
+                onToggleTask: isTrashMode ? nil : onToggleTask,
+                onOpenNoteLink: onOpenNoteLink
             )
             .equatable()
             .fixedSize(horizontal: false, vertical: true)
@@ -3212,48 +3329,7 @@ private struct FlomoNoteCard: View {
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(Array(inlineReplies.enumerated()), id: \.element.id) { idx, reply in
-                                HStack(alignment: .top, spacing: 10) {
-                                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                        .fill(FlomoPalette.accent(scheme).opacity(0.65))
-                                        .frame(width: 2.5)
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack(spacing: 6) {
-                                            Text("追记 #\(idx + 1)")
-                                                .font(.system(size: 10.5, weight: .semibold))
-                                                .foregroundColor(FlomoPalette.accent(scheme))
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 1.5)
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                        .fill(FlomoPalette.accentSoft(scheme))
-                                                )
-                                            Text(formatMs(reply.createdAt))
-                                                .font(.system(size: 11).monospacedDigit())
-                                                .foregroundColor(FlomoPalette.textMuted(scheme))
-                                            Spacer()
-                                        }
-                                        FlomoNoteCardBody(
-                                            noteId: reply.id,
-                                            updatedAt: reply.updatedAt,
-                                            content: reply.content,
-                                            attachments: reply.attachments ?? [],
-                                            highlightQuery: highlightQuery,
-                                            onTapTag: onTapTag,
-                                            onTapImages: onTapImages
-                                        )
-                                        .equatable()
-                                    }
-                                    .padding(10)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(FlomoPalette.canvas(scheme).opacity(0.55))
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .stroke(FlomoPalette.border(scheme).opacity(0.55), lineWidth: 0.5)
-                                    )
-                                }
+                                inlineReplyRow(idx: idx, reply: reply)
                             }
                         }
                     }
@@ -3373,6 +3449,91 @@ private struct FlomoNoteCard: View {
             }
         }
     }
+
+    @ViewBuilder
+    private func inlineReplyRow(idx: Int, reply: WhimNote) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(FlomoPalette.accent(scheme).opacity(0.65))
+                .frame(width: 2.5)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text("追记 #\(idx + 1)")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(FlomoPalette.accent(scheme))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(FlomoPalette.accentSoft(scheme))
+                        )
+                    Text(formatMs(reply.createdAt))
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundColor(FlomoPalette.textMuted(scheme))
+                    Spacer()
+                    if !isTrashMode, onEditReply != nil, editingReplyId != reply.id {
+                        Button {
+                            editingReplyId = reply.id
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(FlomoPalette.textMuted(scheme))
+                                .frame(width: 22, height: 22)
+                                .whimClickable(cornerRadius: 5, hoverFill: true)
+                        }
+                        .buttonStyle(WhimTactileButtonStyle(cornerRadius: 5))
+                        .help("编辑这条追记")
+                    }
+                }
+                if editingReplyId == reply.id, let onEditReply {
+                    InlineReplyEditorView(
+                        reply: reply,
+                        allFlatTags: allFlatTags,
+                        onSearchMention: { q, exId, cb in
+                            if let onSearchMention {
+                                onSearchMention(q, exId, cb)
+                            } else {
+                                cb([])
+                            }
+                        },
+                        onSave: { newContent, newAtts, done in
+                            onEditReply(reply.id, newContent, newAtts) { updated in
+                                if let updated, let i = self.inlineReplies.firstIndex(where: { $0.id == reply.id }) {
+                                    self.inlineReplies[i] = updated
+                                    done(true)
+                                } else {
+                                    done(false)
+                                }
+                            }
+                        },
+                        onCancel: { editingReplyId = nil }
+                    )
+                } else {
+                    FlomoNoteCardBody(
+                        noteId: reply.id,
+                        updatedAt: reply.updatedAt,
+                        content: reply.content,
+                        attachments: reply.attachments ?? [],
+                        highlightQuery: highlightQuery,
+                        onTapTag: onTapTag,
+                        onTapImages: onTapImages,
+                        onOpenNoteLink: onOpenNoteLink
+                    )
+                    .equatable()
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(FlomoPalette.canvas(scheme).opacity(0.55))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(FlomoPalette.border(scheme).opacity(0.55), lineWidth: 0.5)
+            )
+        }
+    }
 }
 
 // MARK: - Stacked Swipeable Card Gallery (Daily Review & Random Walk)
@@ -3389,6 +3550,7 @@ private struct DeckCardItemView: View {
 
     @State private var inlineReplies: [WhimNote] = []
     @State private var loadingReplies: Bool = false
+    @State private var editingReplyId: String? = nil
 
     private static let cardTimeFmt: DateFormatter = {
         let f = DateFormatter()
@@ -3480,7 +3642,8 @@ private struct DeckCardItemView: View {
                             attachments: note.attachments ?? [],
                             onTapTag: onTapTag,
                             onTapImages: onTapImages,
-                            onToggleTask: { taskIdx in vm.toggleTaskCheckbox(note, taskIndex: taskIdx) }
+                            onToggleTask: { taskIdx in vm.toggleTaskCheckbox(note, taskIndex: taskIdx) },
+                            onOpenNoteLink: { url in vm.openDeepLink(url) }
                         )
                         .equatable()
 
@@ -3519,47 +3682,7 @@ private struct DeckCardItemView: View {
                                 } else {
                                     VStack(alignment: .leading, spacing: 8) {
                                         ForEach(Array(inlineReplies.enumerated()), id: \.element.id) { idx, reply in
-                                            HStack(alignment: .top, spacing: 10) {
-                                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                                    .fill(FlomoPalette.accent(scheme).opacity(0.75))
-                                                    .frame(width: 3)
-                                                VStack(alignment: .leading, spacing: 6) {
-                                                    HStack(spacing: 6) {
-                                                        Text("追记 #\(idx + 1)")
-                                                            .font(.system(size: 10.5, weight: .semibold))
-                                                            .foregroundColor(FlomoPalette.accent(scheme))
-                                                            .padding(.horizontal, 6)
-                                                            .padding(.vertical, 1.5)
-                                                            .background(
-                                                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                                    .fill(FlomoPalette.accentSoft(scheme))
-                                                            )
-                                                        Text(formattedTime(reply.createdAt))
-                                                            .font(.system(size: 11).monospacedDigit())
-                                                            .foregroundColor(FlomoPalette.textMuted(scheme))
-                                                        Spacer()
-                                                    }
-                                                    FlomoNoteCardBody(
-                                                        noteId: reply.id,
-                                                        updatedAt: reply.updatedAt,
-                                                        content: reply.content,
-                                                        attachments: reply.attachments ?? [],
-                                                        onTapTag: onTapTag,
-                                                        onTapImages: onTapImages
-                                                    )
-                                                    .equatable()
-                                                }
-                                                .padding(11)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                        .fill(FlomoPalette.canvas(scheme).opacity(0.65))
-                                                )
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                        .stroke(FlomoPalette.accent(scheme).opacity(0.22), lineWidth: 0.7)
-                                                )
-                                            }
+                                            deckReplyRow(idx: idx, reply: reply)
                                         }
                                     }
                                 }
@@ -3616,6 +3739,86 @@ private struct DeckCardItemView: View {
         .onChange(of: isTop) { _, top in if top { loadRepliesIfNeeded() } }
         .onChange(of: vm.repliesVersion) { _, _ in loadRepliesIfNeeded() }
         .onChange(of: note.replyCount) { _, _ in loadRepliesIfNeeded() }
+    }
+
+    @ViewBuilder
+    private func deckReplyRow(idx: Int, reply: WhimNote) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(FlomoPalette.accent(scheme).opacity(0.75))
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text("追记 #\(idx + 1)")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(FlomoPalette.accent(scheme))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(FlomoPalette.accentSoft(scheme))
+                        )
+                    Text(formattedTime(reply.createdAt))
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundColor(FlomoPalette.textMuted(scheme))
+                    Spacer()
+                    if isTop, editingReplyId != reply.id {
+                        Button {
+                            editingReplyId = reply.id
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(FlomoPalette.textMuted(scheme))
+                                .frame(width: 22, height: 22)
+                                .whimClickable(cornerRadius: 5, hoverFill: true)
+                        }
+                        .buttonStyle(WhimTactileButtonStyle(cornerRadius: 5))
+                        .help("编辑这条追记")
+                    }
+                }
+                if editingReplyId == reply.id && isTop {
+                    InlineReplyEditorView(
+                        reply: reply,
+                        allFlatTags: vm.allFlatTags,
+                        onSearchMention: { q, exId, cb in
+                            vm.searchNotesForMention(query: q, excludeId: exId, completion: cb)
+                        },
+                        onSave: { newContent, newAtts, done in
+                            vm.editReply(id: reply.id, content: newContent, attachments: newAtts) { updated in
+                                if let updated, let i = self.inlineReplies.firstIndex(where: { $0.id == reply.id }) {
+                                    self.inlineReplies[i] = updated
+                                    done(true)
+                                } else {
+                                    done(false)
+                                }
+                            }
+                        },
+                        onCancel: { editingReplyId = nil }
+                    )
+                } else {
+                    FlomoNoteCardBody(
+                        noteId: reply.id,
+                        updatedAt: reply.updatedAt,
+                        content: reply.content,
+                        attachments: reply.attachments ?? [],
+                        onTapTag: onTapTag,
+                        onTapImages: onTapImages,
+                        onOpenNoteLink: { url in vm.openDeepLink(url) }
+                    )
+                    .equatable()
+                }
+            }
+            .padding(11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(FlomoPalette.canvas(scheme).opacity(0.65))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(FlomoPalette.accent(scheme).opacity(0.22), lineWidth: 0.7)
+            )
+        }
     }
 }
 
@@ -3997,22 +4200,60 @@ struct FloatingQuickCaptureView: View {
     @State private var markdown: String = UserDefaults.standard.string(forKey: "whim.quickCapture.draft") ?? ""
     @State private var attachments: [WhimAttachment] = []
     @State private var isPinned: Bool = false
+    @State private var activeTagQuery: String? = nil
     @State private var selectedTagIndex: Int = 0
+    @State private var activeMentionQuery: String? = nil
+    @State private var mentionSuggestions: [WhimNote] = []
+    @State private var selectedMentionIndex: Int = 0
+    @State private var mentionDismissed: Bool = false
 
     private var canSubmit: Bool {
         !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
     }
 
-    private var activeTagQuery: String? {
-        guard let idx = markdown.lastIndex(of: "#") else { return nil }
-        let tail = String(markdown[markdown.index(after: idx)...])
-        if tail.contains(where: { $0.isWhitespace || $0.isNewline }) { return nil }
-        return tail
-    }
-
     private var tagSuggestions: [String] {
         guard let q = activeTagQuery else { return [] }
         return vm.allFlatTags.filter { q.isEmpty || $0.localizedCaseInsensitiveContains(q) }.prefix(6).map { $0 }
+    }
+
+    private var showMentionBar: Bool {
+        activeMentionQuery != nil && !mentionDismissed
+    }
+
+    private func refreshAutocomplete() {
+        let mQuery = editor.activeMentionQuery()
+        if let mQuery {
+            if mQuery != activeMentionQuery {
+                mentionDismissed = false
+                selectedMentionIndex = 0
+            }
+            activeMentionQuery = mQuery
+            activeTagQuery = nil
+            vm.searchNotesForMention(query: mQuery) { items in
+                if self.activeMentionQuery == mQuery {
+                    self.mentionSuggestions = items
+                    self.selectedMentionIndex = 0
+                }
+            }
+            return
+        }
+        activeMentionQuery = nil
+        mentionSuggestions = []
+        mentionDismissed = false
+
+        let tQuery = editor.activeTagQuery()
+        if tQuery != activeTagQuery {
+            selectedTagIndex = 0
+        }
+        activeTagQuery = tQuery
+    }
+
+    private func acceptMention(_ note: WhimNote) {
+        let label = WhimStoreVM.noteLabel(for: note)
+        editor.replaceActiveMention(label: label, noteId: note.id)
+        activeMentionQuery = nil
+        mentionSuggestions = []
+        selectedMentionIndex = 0
     }
 
     var body: some View {
@@ -4048,7 +4289,7 @@ struct FloatingQuickCaptureView: View {
 
             ZStack(alignment: .topLeading) {
                 if markdown.isEmpty {
-                    Text("现在的想法是...（⌘V 可在光标处插图）")
+                    Text("现在的想法是...（@ 引用笔记，⌘V 光标处插图）")
                         .font(.system(size: 14.5))
                         .foregroundColor(FlomoPalette.textMuted(scheme))
                         .padding(.top, 5)
@@ -4063,23 +4304,41 @@ struct FloatingQuickCaptureView: View {
                     onTextChange: { md, atts in
                         markdown = md
                         attachments = atts
-                        selectedTagIndex = 0
+                        refreshAutocomplete()
                         UserDefaults.standard.set(md, forKey: Self.draftStorageKey)
                     },
                     onFocusChange: { _ in },
                     onSubmit: submit,
-                    onEscape: { if !isPinned { onClose() } },
+                    onEscape: {
+                        if showMentionBar {
+                            mentionDismissed = true
+                        } else if activeTagQuery != nil {
+                            activeTagQuery = nil
+                        } else if !isPinned {
+                            onClose()
+                        }
+                    },
                     onNavigateSuggestion: { delta in
+                        if showMentionBar, !mentionSuggestions.isEmpty {
+                            selectedMentionIndex = (selectedMentionIndex + delta + mentionSuggestions.count) % mentionSuggestions.count
+                            return true
+                        }
                         let items = tagSuggestions
                         guard !items.isEmpty else { return false }
                         selectedTagIndex = (selectedTagIndex + delta + items.count) % items.count
                         return true
                     },
                     onAcceptSuggestion: {
+                        if showMentionBar, !mentionSuggestions.isEmpty {
+                            let safeIdx = min(max(0, selectedMentionIndex), mentionSuggestions.count - 1)
+                            acceptMention(mentionSuggestions[safeIdx])
+                            return true
+                        }
                         let items = tagSuggestions
                         guard !items.isEmpty else { return false }
                         let safeIdx = min(max(0, selectedTagIndex), items.count - 1)
                         editor.replaceActiveTag(with: items[safeIdx])
+                        activeTagQuery = nil
                         selectedTagIndex = 0
                         return true
                     }
@@ -4087,36 +4346,32 @@ struct FloatingQuickCaptureView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            if !tagSuggestions.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(Array(tagSuggestions.enumerated()), id: \.element) { idx, tag in
-                            let active = idx == min(selectedTagIndex, tagSuggestions.count - 1)
-                            Button {
-                                editor.replaceActiveTag(with: tag)
-                                selectedTagIndex = 0
-                            } label: {
-                                Text("#\(tag)")
-                                    .font(.system(size: 12, weight: active ? .medium : .regular))
-                                    .foregroundColor(active ? .white : FlomoPalette.tagText(scheme))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(active ? FlomoPalette.accent(scheme) : FlomoPalette.tagBg(scheme))
-                                    )
-                                    .whimClickable(cornerRadius: 5, hoverFill: false)
-                            }
-                            .buttonStyle(WhimTactileButtonStyle(cornerRadius: 5))
-                        }
+            if showMentionBar, let q = activeMentionQuery {
+                NoteMentionSuggestionBar(
+                    query: q,
+                    suggestions: mentionSuggestions,
+                    selectedIndex: selectedMentionIndex,
+                    onSelect: acceptMention
+                )
+            } else if !tagSuggestions.isEmpty {
+                TagSuggestionBar(
+                    suggestions: tagSuggestions,
+                    selectedIndex: selectedTagIndex,
+                    onSelect: { tag in
+                        editor.replaceActiveTag(with: tag)
+                        activeTagQuery = nil
+                        selectedTagIndex = 0
                     }
-                }
+                )
             }
 
             HStack(spacing: 8) {
-                iconBtn("number", help: "插入标签") {
+                iconBtn("number", help: "插入标签 (#)") {
                     editor.insertSnippet(markdown.isEmpty || markdown.hasSuffix(" ") || markdown.hasSuffix("\n") ? "#" : " #")
                     editor.focus()
+                }
+                iconBtn("at", help: "引用其他笔记 (@)") {
+                    editor.triggerMention()
                 }
                 iconBtn("photo", help: "从本地选择图片插入光标处（剪贴板图片直接 ⌘V）") {
                     editor.pickImageFromFinder()

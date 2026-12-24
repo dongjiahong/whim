@@ -32,9 +32,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -69,6 +71,7 @@ import com.whim.app.MobileInlineImage
 import com.whim.app.MobileMarkdownChunksView
 import com.whim.app.core.WhimAttachment
 import com.whim.app.core.WhimCoreBridge
+import com.whim.app.core.WhimListFilter
 import com.whim.app.core.WhimNote
 import com.whim.app.ui.theme.WhimTheme
 import kotlinx.coroutines.launch
@@ -78,8 +81,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Bottom sheet modal for viewing and appending chronological follow-up replies (Thread) to a note,
- * with full inline image support matching the main note composer and renderer.
+ * Bottom sheet modal for viewing, editing, and appending chronological follow-up replies (Thread) to a note,
+ * with inline image support and @ note-mention autocomplete.
  */
 @Composable
 fun NoteThreadSheet(
@@ -98,6 +101,32 @@ fun NoteThreadSheet(
     var draftValue by remember(parentNote.id) { mutableStateOf(TextFieldValue("")) }
     val draftAttachments = remember(parentNote.id) { mutableStateListOf<WhimAttachment>() }
     var sending by remember(parentNote.id) { mutableStateOf(false) }
+
+    var editingReplyId by remember(parentNote.id) { mutableStateOf<String?>(null) }
+    var editingReplyValue by remember(parentNote.id) { mutableStateOf(TextFieldValue("")) }
+    var savingEditReply by remember(parentNote.id) { mutableStateOf(false) }
+
+    var mentionSuggestions by remember(parentNote.id) { mutableStateOf<List<WhimNote>>(emptyList()) }
+    var mentionDismissedKey by remember(parentNote.id) { mutableStateOf<String?>(null) }
+
+    val activeMentionSource = if (editingReplyId != null) editingReplyValue else draftValue
+    val activeMentionQuery = remember(activeMentionSource) { extractActiveMentionQuery(activeMentionSource) }
+    val showMentionPanel = activeMentionQuery != null && mentionDismissedKey != activeMentionQuery
+
+    LaunchedEffect(activeMentionQuery, editingReplyId, parentNote.id) {
+        val q = activeMentionQuery
+        if (q == null) {
+            mentionSuggestions = emptyList()
+            mentionDismissedKey = null
+        } else {
+            val page = runCatching {
+                WhimCoreBridge.listNotesPage(WhimListFilter(query = q, limit = 8))
+            }.getOrNull()
+            mentionSuggestions = page?.notes
+                ?.filter { it.id != editingReplyId && !it.deleted }
+                ?: emptyList()
+        }
+    }
 
     suspend fun reloadReplies() {
         loading = true
@@ -305,34 +334,149 @@ fun NoteThreadSheet(
                                             color = c.textMuted
                                         )
                                     }
-                                    Icon(
-                                        Icons.Rounded.DeleteOutline,
-                                        contentDescription = "删除追记",
-                                        tint = c.textMuted,
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clickable {
-                                                scope.launch {
-                                                    runCatching {
-                                                        WhimCoreBridge.updateNote(id = reply.id, deleted = true)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = "编辑追记",
+                                            tint = if (editingReplyId == reply.id) c.accent else c.textMuted,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable {
+                                                    if (editingReplyId == reply.id) {
+                                                        editingReplyId = null
+                                                    } else {
+                                                        editingReplyId = reply.id
+                                                        editingReplyValue = TextFieldValue(
+                                                            text = reply.content,
+                                                            selection = TextRange(reply.content.length)
+                                                        )
+                                                        mentionDismissedKey = null
                                                     }
-                                                    reloadReplies()
-                                                    onThreadChanged()
+                                                }
+                                        )
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "删除追记",
+                                            tint = c.textMuted,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable {
+                                                    if (editingReplyId == reply.id) editingReplyId = null
+                                                    scope.launch {
+                                                        runCatching {
+                                                            WhimCoreBridge.updateNote(id = reply.id, deleted = true)
+                                                        }
+                                                        reloadReplies()
+                                                        onThreadChanged()
+                                                    }
+                                                }
+                                        )
+                                    }
+                                }
+                                if (editingReplyId == reply.id) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (showMentionPanel && activeMentionQuery != null) {
+                                            NoteMentionSuggestionPanel(
+                                                query = activeMentionQuery,
+                                                suggestions = mentionSuggestions,
+                                                onSelect = { target ->
+                                                    editingReplyValue = replaceActiveMentionWithLink(editingReplyValue, target)
+                                                    mentionDismissedKey = null
+                                                },
+                                                onDismiss = { mentionDismissedKey = activeMentionQuery }
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(c.canvas)
+                                                .border(0.9.dp, c.accent.copy(alpha = 0.55f), RoundedCornerShape(9.dp))
+                                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                        ) {
+                                            BasicTextField(
+                                                value = editingReplyValue,
+                                                onValueChange = { editingReplyValue = it },
+                                                textStyle = t.body.copy(color = c.textPrimary),
+                                                cursorBrush = SolidColor(c.accent),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.AlternateEmail,
+                                                contentDescription = "引用笔记",
+                                                tint = c.textSecondary,
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clickable {
+                                                        mentionDismissedKey = null
+                                                        editingReplyValue = insertMentionTrigger(editingReplyValue)
+                                                    }
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(7.dp))
+                                                        .background(c.canvas)
+                                                        .border(0.7.dp, c.border, RoundedCornerShape(7.dp))
+                                                        .clickable(enabled = !savingEditReply) {
+                                                            editingReplyId = null
+                                                        }
+                                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                                ) {
+                                                    Text("取消", style = t.meta, color = c.textSecondary)
+                                                }
+                                                val canSaveEdit = !savingEditReply &&
+                                                    (editingReplyValue.text.isNotBlank() || reply.attachments.isNotEmpty())
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(7.dp))
+                                                        .background(if (canSaveEdit) c.accent else c.accent.copy(alpha = 0.45f))
+                                                        .clickable(enabled = canSaveEdit) {
+                                                            savingEditReply = true
+                                                            scope.launch {
+                                                                runCatching {
+                                                                    WhimCoreBridge.updateNote(
+                                                                        id = reply.id,
+                                                                        content = editingReplyValue.text.trim(),
+                                                                        attachments = reply.attachments
+                                                                    )
+                                                                }.onSuccess {
+                                                                    editingReplyId = null
+                                                                    reloadReplies()
+                                                                    onThreadChanged()
+                                                                }
+                                                                savingEditReply = false
+                                                            }
+                                                        }
+                                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                                ) {
+                                                    Text("保存", style = t.meta, color = Color.White)
                                                 }
                                             }
+                                        }
+                                    }
+                                } else {
+                                    ThreadRichBody(
+                                        note = reply,
+                                        onTapImage = onTapImage
                                     )
                                 }
-                                ThreadRichBody(
-                                    note = reply,
-                                    onTapImage = onTapImage
-                                )
                             }
                         }
                     }
                     item(key = "__spacer__") { Spacer(Modifier.height(8.dp)) }
                 }
 
-                // Composer bar with inline image attachments
+                // Composer bar with inline image attachments & @ mention panel
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -341,6 +485,17 @@ fun NoteThreadSheet(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (editingReplyId == null && showMentionPanel && activeMentionQuery != null) {
+                        NoteMentionSuggestionPanel(
+                            query = activeMentionQuery,
+                            suggestions = mentionSuggestions,
+                            onSelect = { target ->
+                                draftValue = replaceActiveMentionWithLink(draftValue, target)
+                                mentionDismissedKey = null
+                            },
+                            onDismiss = { mentionDismissedKey = activeMentionQuery }
+                        )
+                    }
                     if (draftAttachments.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(draftAttachments, key = { it.sha256 }) { att ->
@@ -407,6 +562,19 @@ fun NoteThreadSheet(
                                 }
                             )
                         }
+
+                        Icon(
+                            Icons.Rounded.AlternateEmail,
+                            contentDescription = "引用笔记",
+                            tint = c.textSecondary,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clickable {
+                                    editingReplyId = null
+                                    mentionDismissedKey = null
+                                    draftValue = insertMentionTrigger(draftValue)
+                                }
+                        )
 
                         Icon(
                             Icons.Rounded.Image,

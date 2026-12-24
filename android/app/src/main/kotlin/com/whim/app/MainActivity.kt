@@ -236,8 +236,9 @@ private val mobileTagStripRegex = Regex(
 )
 private val mobileBlobRegex = Regex("!\\[[^\\]]*\\]\\(whim://blob/([a-fA-F0-9]{64})\\)")
 private val mobileOrderedListRegex = Regex("^(\\d+)\\. (.*)$")
-private val inlineMdTokenRegex = Regex("(\\*\\*[^*]+\\*\\*|~~[^~]+~~|`[^`]+`|\\*[^*]+\\*)")
-private val mobileUrlRegex = Regex("https?://[^\\s<>\"'\\)\\]）】」』，。、；：！？]+", RegexOption.IGNORE_CASE)
+private val inlineMdTokenRegex = Regex("(\\[[^\\]]+\\]\\((?:whim://note/[^)\\s]+|https?://[^)\\s]+)\\)|\\*\\*[^*]+\\*\\*|~~[^~]+~~|`[^`]+`|\\*[^*]+\\*)")
+private val mobileMdLinkRegex = Regex("^\\[([^\\]]+)\\]\\((whim://note/([^)\\s]+)|https?://[^)\\s]+)\\)$")
+private val mobileUrlRegex = Regex("(?:whim://note/[^\\s<>\"'\\)\\]）】」』，。、；：！？]+|https?://[^\\s<>\"'\\)\\]）】」』，。、；：！？]+)", RegexOption.IGNORE_CASE)
 
 private fun dayRangeMs(dayOffsetFromToday: Int): Pair<Long, Long> {
     val cal = Calendar.getInstance().apply {
@@ -324,6 +325,9 @@ class MainActivity : ComponentActivity() {
                                 QuickCaptureActivity.EXTRA_EDIT_ATTACHMENTS_JSON,
                                 WhimCoreBridge.encodeAttachments(note.attachments)
                             )
+                            if (note.parentId.isNotEmpty()) {
+                                putExtra(QuickCaptureActivity.EXTRA_EDIT_TITLE, "编辑追记")
+                            }
                         }
                         startActivity(intent)
                     }
@@ -384,6 +388,9 @@ private fun FlomoMobileApp(
     var lightboxImages by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     var threadNote by remember { mutableStateOf<WhimNote?>(null) }
     var repliesVersion by remember { mutableStateOf(0) }
+    var highlightedNoteId by remember { mutableStateOf<String?>(null) }
+    var pendingScrollNoteId by remember { mutableStateOf<String?>(null) }
+    var highlightClearJob by remember { mutableStateOf<Job?>(null) }
     var renamingTag by remember { mutableStateOf<String?>(null) }
     var isRenamingTag by remember { mutableStateOf(false) }
     var lastDeletedNoteId by remember { mutableStateOf<String?>(null) }
@@ -546,8 +553,61 @@ private fun FlomoMobileApp(
         }
     }
 
+    LaunchedEffect(displayedNotes, pendingScrollNoteId) {
+        val targetId = pendingScrollNoteId ?: return@LaunchedEffect
+        val idx = displayedNotes.indexOfFirst { it.id == targetId }
+        if (idx >= 0) {
+            pendingScrollNoteId = null
+            runCatching { listState.animateScrollToItem(idx) }
+        }
+    }
+
     DisposableEffect(Unit) {
         MobileTagDispatch.onTap = { path -> activeTab = MobileTab.Tag(path) }
+        MobileNoteLinkDispatch.onOpenNote = { noteId ->
+            threadNote = null
+            showSettingsScreen = false
+            scope.launch {
+                val target = runCatching { WhimCoreBridge.getNote(noteId) }.getOrNull()
+                if (target == null) {
+                    Toast.makeText(context, "未找到该引用笔记", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val parent = if (target.parentId.isNotEmpty()) {
+                    runCatching { WhimCoreBridge.getNote(target.parentId) }.getOrNull()
+                } else null
+                val displayTarget = parent ?: target
+
+                searchQuery = ""
+                showSearch = false
+                filterUntagged = false
+                filterWithImages = false
+                filterDateRangeDays = 0
+
+                activeTab = when {
+                    displayTarget.deleted -> MobileTab.Trash
+                    displayTarget.archived -> MobileTab.Archived
+                    activeTab == MobileTab.All && displayedNotes.any { it.id == displayTarget.id } -> MobileTab.All
+                    else -> {
+                        val dayStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+                            .format(Date(displayTarget.createdAt))
+                        MobileTab.Day(dayStr)
+                    }
+                }
+                pendingScrollNoteId = displayTarget.id
+                highlightedNoteId = displayTarget.id
+                highlightClearJob?.cancel()
+                highlightClearJob = scope.launch {
+                    delay(3000)
+                    if (highlightedNoteId == displayTarget.id) {
+                        highlightedNoteId = null
+                    }
+                }
+                if (parent != null) {
+                    threadNote = parent
+                }
+            }
+        }
         MobileTaskDispatch.onToggle = { noteId, taskIdx ->
             val target = displayedNotes.firstOrNull { it.id == noteId }
             if (target != null) {
@@ -572,6 +632,7 @@ private fun FlomoMobileApp(
         }
         onDispose {
             MobileTagDispatch.onTap = null
+            MobileNoteLinkDispatch.onOpenNote = null
             MobileTaskDispatch.onToggle = null
         }
     }
@@ -1524,12 +1585,14 @@ private fun FlomoMobileApp(
                                 FlomoMobileNoteCard(
                                     note = note,
                                     isTrash = activeTab == MobileTab.Trash,
+                                    isHighlighted = highlightedNoteId == note.id,
                                     highlightQuery = searchQuery,
                                     repliesVersion = repliesVersion,
                                     modifier = Modifier.animateItem(),
                                     onTapImage = { paths, idx -> lightboxImages = paths to idx },
                                     onOpenThread = { threadNote = note },
                                     onEdit = { onEditNote(note) },
+                                    onEditReply = { reply -> onEditNote(reply) },
                                     onTogglePin = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         val nextPinned = !note.pinned
@@ -2009,6 +2072,11 @@ private object MobileTaskDispatch {
     var onToggle: ((noteId: String, taskIndex: Int) -> Unit)? = null
 }
 
+private object MobileNoteLinkDispatch {
+    @Volatile
+    var onOpenNote: ((noteId: String) -> Unit)? = null
+}
+
 @Immutable
 internal data class ParsedMobileCard(
     val timeStr: String,
@@ -2179,7 +2247,7 @@ internal object MobileCardParseCache {
                             textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None
                         )
                     ) {
-                        appendInlineMarkdown(trimmed.drop(6), codeBg, codeFg, highlightQuery)
+                        appendInlineMarkdown(trimmed.drop(6), codeBg, codeFg, accent, highlightQuery)
                     }
                 }.toAnnotatedString()
                 out.add(MobileMdChunk.TaskItem(noteId, level, thisTaskIndex, done, taskText))
@@ -2196,22 +2264,22 @@ internal object MobileCardParseCache {
                 }
                 trimmed.startsWith("#### ") -> {
                     textBuilder.withStyle(SpanStyle(color = primary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)) {
-                        appendInlineMarkdown(trimmed.drop(5), codeBg, codeFg, highlightQuery)
+                        appendInlineMarkdown(trimmed.drop(5), codeBg, codeFg, accent, highlightQuery)
                     }
                 }
                 trimmed.startsWith("### ") -> {
                     textBuilder.withStyle(SpanStyle(color = primary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)) {
-                        appendInlineMarkdown(trimmed.drop(4), codeBg, codeFg, highlightQuery)
+                        appendInlineMarkdown(trimmed.drop(4), codeBg, codeFg, accent, highlightQuery)
                     }
                 }
                 trimmed.startsWith("## ") -> {
                     textBuilder.withStyle(SpanStyle(color = primary, fontSize = 17.sp, fontWeight = FontWeight.Bold)) {
-                        appendInlineMarkdown(trimmed.drop(3), codeBg, codeFg, highlightQuery)
+                        appendInlineMarkdown(trimmed.drop(3), codeBg, codeFg, accent, highlightQuery)
                     }
                 }
                 trimmed.startsWith("# ") -> {
                     textBuilder.withStyle(SpanStyle(color = primary, fontSize = 18.5.sp, fontWeight = FontWeight.Bold)) {
-                        appendInlineMarkdown(trimmed.drop(2), codeBg, codeFg, highlightQuery)
+                        appendInlineMarkdown(trimmed.drop(2), codeBg, codeFg, accent, highlightQuery)
                     }
                 }
                 trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
@@ -2220,7 +2288,7 @@ internal object MobileCardParseCache {
                         append("$bulletGlyph ")
                     }
                     textBuilder.withStyle(SpanStyle(color = primary)) {
-                        appendInlineMarkdown(trimmed.drop(2), codeBg, codeFg, highlightQuery)
+                        appendInlineMarkdown(trimmed.drop(2), codeBg, codeFg, accent, highlightQuery)
                     }
                 }
                 trimmed.startsWith("> ") -> {
@@ -2229,7 +2297,7 @@ internal object MobileCardParseCache {
                         append("▎ ")
                     }
                     textBuilder.withStyle(SpanStyle(color = secondary)) {
-                        appendInlineMarkdown(trimmed.drop(2), codeBg, codeFg, highlightQuery)
+                        appendInlineMarkdown(trimmed.drop(2), codeBg, codeFg, accent, highlightQuery)
                     }
                 }
                 else -> {
@@ -2240,12 +2308,12 @@ internal object MobileCardParseCache {
                             append("${orderedMatch.groupValues[1]}. ")
                         }
                         textBuilder.withStyle(SpanStyle(color = primary)) {
-                            appendInlineMarkdown(orderedMatch.groupValues[2], codeBg, codeFg, highlightQuery)
+                            appendInlineMarkdown(orderedMatch.groupValues[2], codeBg, codeFg, accent, highlightQuery)
                         }
                     } else {
                         if (indentStr.isNotEmpty()) textBuilder.append(indentStr)
                         textBuilder.withStyle(SpanStyle(color = primary)) {
-                            appendInlineMarkdown(trimmed, codeBg, codeFg, highlightQuery)
+                            appendInlineMarkdown(trimmed, codeBg, codeFg, accent, highlightQuery)
                         }
                     }
                 }
@@ -2368,12 +2436,14 @@ private fun WhimMenuActionRow(
 private fun FlomoMobileNoteCard(
     note: WhimNote,
     isTrash: Boolean = false,
+    isHighlighted: Boolean = false,
     highlightQuery: String = "",
     repliesVersion: Int = 0,
     modifier: Modifier = Modifier,
     onTapImage: (List<String>, Int) -> Unit,
     onOpenThread: () -> Unit,
     onEdit: () -> Unit,
+    onEditReply: (WhimNote) -> Unit = {},
     onTogglePin: () -> Unit,
     onToggleArchive: () -> Unit,
     onCopy: () -> Unit,
@@ -2390,6 +2460,12 @@ private fun FlomoMobileNoteCard(
     var inlineReplies by remember(note.id) { mutableStateOf<List<WhimNote>>(emptyList()) }
     var loadingReplies by remember(note.id) { mutableStateOf(false) }
     val maxCollapsedPx = with(LocalDensity.current) { 150.dp.roundToPx() }
+
+    LaunchedEffect(isHighlighted) {
+        if (isHighlighted) {
+            textExpanded = true
+        }
+    }
 
     LaunchedEffect(textExpanded, note.replyCount, repliesVersion, isTrash) {
         if (textExpanded && !isTrash && note.replyCount > 0) {
@@ -2419,7 +2495,11 @@ private fun FlomoMobileNoteCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(c.card)
-            .border(0.6.dp, c.border, RoundedCornerShape(12.dp))
+            .border(
+                if (isHighlighted) 1.6.dp else 0.6.dp,
+                if (isHighlighted) c.accent else c.border,
+                RoundedCornerShape(12.dp)
+            )
             .animateContentSize(animationSpec = tween(180))
             .pointerInput(note.id, isTrash) {
                 if (!isTrash) {
@@ -2661,27 +2741,43 @@ private fun FlomoMobileNoteCard(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(c.accent.copy(alpha = 0.16f))
-                                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(c.accent.copy(alpha = 0.16f))
+                                                .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                        ) {
+                                            Text(
+                                                "追记 #${idx + 1}",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = c.accent
+                                            )
+                                        }
                                         Text(
-                                            "追记 #${idx + 1}",
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = c.accent
+                                            text = replyParsed.timeStr,
+                                            style = t.meta,
+                                            color = c.textMuted
                                         )
                                     }
-                                    Text(
-                                        text = replyParsed.timeStr,
-                                        style = t.meta,
-                                        color = c.textMuted
-                                    )
+                                    if (!isTrash) {
+                                        Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = "编辑追记",
+                                            tint = c.textMuted,
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .clickable { onEditReply(reply) }
+                                        )
+                                    }
                                 }
                                 replyParsed.blocks.forEach { block ->
                                     when (block) {
@@ -3172,26 +3268,40 @@ private fun MobileDeckCard(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Row(
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(c.accent.copy(alpha = 0.16f))
-                                                .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(c.accent.copy(alpha = 0.16f))
+                                                    .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                            ) {
+                                                Text(
+                                                    text = "追记 #${idx + 1}",
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = c.accent
+                                                )
+                                            }
                                             Text(
-                                                text = "追记 #${idx + 1}",
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = c.accent
+                                                text = replyParsed.timeStr,
+                                                style = t.meta,
+                                                color = c.textMuted
                                             )
                                         }
-                                        Text(
-                                            text = replyParsed.timeStr,
-                                            style = t.meta,
-                                            color = c.textMuted
+                                        Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = "编辑追记",
+                                            tint = c.textMuted,
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .clickable { onEdit(reply) }
                                         )
                                     }
                                     replyParsed.blocks.forEach { block ->
@@ -3681,8 +3791,17 @@ private fun AnnotatedString.Builder.appendHighlightedTextOnly(text: String, quer
     }
 }
 
-private fun AnnotatedString.Builder.appendHighlightedPlain(text: String, query: String) {
-    if (text.isEmpty() || (!text.contains("http://", ignoreCase = true) && !text.contains("https://", ignoreCase = true))) {
+private fun AnnotatedString.Builder.appendHighlightedPlain(
+    text: String,
+    query: String,
+    accent: Color
+) {
+    if (text.isEmpty() || (
+            !text.contains("http://", ignoreCase = true) &&
+                !text.contains("https://", ignoreCase = true) &&
+                !text.contains("whim://note/", ignoreCase = true)
+            )
+    ) {
         appendHighlightedTextOnly(text, query)
         return
     }
@@ -3692,18 +3811,40 @@ private fun AnnotatedString.Builder.appendHighlightedPlain(text: String, query: 
             appendHighlightedTextOnly(text.substring(idx, m.range.first), query)
         }
         val url = m.value
-        withLink(
-            LinkAnnotation.Url(
-                url = url,
-                styles = TextLinkStyles(
-                    style = SpanStyle(
-                        color = Color(0xFF5B9BFF),
-                        textDecoration = TextDecoration.Underline
+        if (url.startsWith("whim://note/", ignoreCase = true)) {
+            val targetNoteId = url.substring("whim://note/".length)
+            withLink(
+                LinkAnnotation.Clickable(
+                    tag = "whim_note_$targetNoteId",
+                    styles = TextLinkStyles(
+                        style = SpanStyle(
+                            color = accent,
+                            background = accent.copy(alpha = 0.14f),
+                            fontWeight = FontWeight.Medium,
+                            textDecoration = TextDecoration.Underline
+                        )
+                    ),
+                    linkInteractionListener = { MobileNoteLinkDispatch.onOpenNote?.invoke(targetNoteId) }
+                )
+            ) {
+                append("\u2009")
+                appendHighlightedTextOnly(url, query)
+                append("\u2009")
+            }
+        } else {
+            withLink(
+                LinkAnnotation.Url(
+                    url = url,
+                    styles = TextLinkStyles(
+                        style = SpanStyle(
+                            color = Color(0xFF5B9BFF),
+                            textDecoration = TextDecoration.Underline
+                        )
                     )
                 )
-            )
-        ) {
-            appendHighlightedTextOnly(url, query)
+            ) {
+                appendHighlightedTextOnly(url, query)
+            }
         }
         idx = m.range.last + 1
     }
@@ -3716,15 +3857,16 @@ private fun AnnotatedString.Builder.appendPlainWithInlineTags(
     segment: String,
     tagBg: Color,
     tagFg: Color,
+    accent: Color,
     highlightQuery: String = ""
 ) {
     if ('#' !in segment) {
-        appendHighlightedPlain(segment, highlightQuery)
+        appendHighlightedPlain(segment, highlightQuery, accent)
         return
     }
     var idx = 0
     for (m in mobileTagStripRegex.findAll(segment)) {
-        if (m.range.first > idx) appendHighlightedPlain(segment.substring(idx, m.range.first), highlightQuery)
+        if (m.range.first > idx) appendHighlightedPlain(segment.substring(idx, m.range.first), highlightQuery, accent)
         val lead = m.groupValues[1]
         val rawTag = m.groupValues[2]
         if (lead.isNotEmpty()) append(lead)
@@ -3747,31 +3889,72 @@ private fun AnnotatedString.Builder.appendPlainWithInlineTags(
         }
         idx = m.range.last + 1
     }
-    if (idx < segment.length) appendHighlightedPlain(segment.substring(idx), highlightQuery)
+    if (idx < segment.length) appendHighlightedPlain(segment.substring(idx), highlightQuery, accent)
 }
 
 private fun AnnotatedString.Builder.appendInlineMarkdown(
     raw: String,
     codeBg: Color,
     codeFg: Color,
+    accent: Color,
     highlightQuery: String = ""
 ) {
-    if ('*' !in raw && '~' !in raw && '`' !in raw) {
-        appendPlainWithInlineTags(raw, codeBg, codeFg, highlightQuery)
+    if ('*' !in raw && '~' !in raw && '`' !in raw && '[' !in raw) {
+        appendPlainWithInlineTags(raw, codeBg, codeFg, accent, highlightQuery)
         return
     }
     var idx = 0
     for (m in inlineMdTokenRegex.findAll(raw)) {
-        if (m.range.first > idx) appendPlainWithInlineTags(raw.substring(idx, m.range.first), codeBg, codeFg, highlightQuery)
+        if (m.range.first > idx) appendPlainWithInlineTags(raw.substring(idx, m.range.first), codeBg, codeFg, accent, highlightQuery)
         val tok = m.value
+        val linkMatch = if (tok.startsWith("[")) mobileMdLinkRegex.matchEntire(tok) else null
         when {
-            tok.startsWith("**") && tok.endsWith("**") -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { appendPlainWithInlineTags(tok.drop(2).dropLast(2), codeBg, codeFg, highlightQuery) }
-            tok.startsWith("~~") && tok.endsWith("~~") -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { appendPlainWithInlineTags(tok.drop(2).dropLast(2), codeBg, codeFg, highlightQuery) }
+            linkMatch != null -> {
+                val label = linkMatch.groupValues[1]
+                val fullUrl = linkMatch.groupValues[2]
+                val targetNoteId = linkMatch.groupValues[3]
+                if (targetNoteId.isNotEmpty()) {
+                    withLink(
+                        LinkAnnotation.Clickable(
+                            tag = "whim_note_$targetNoteId",
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = accent,
+                                    background = accent.copy(alpha = 0.14f),
+                                    fontWeight = FontWeight.Medium,
+                                    textDecoration = TextDecoration.Underline
+                                )
+                            ),
+                            linkInteractionListener = { MobileNoteLinkDispatch.onOpenNote?.invoke(targetNoteId) }
+                        )
+                    ) {
+                        append("\u2009")
+                        appendHighlightedTextOnly(label, highlightQuery)
+                        append("\u2009")
+                    }
+                } else {
+                    withLink(
+                        LinkAnnotation.Url(
+                            url = fullUrl,
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = Color(0xFF5B9BFF),
+                                    textDecoration = TextDecoration.Underline
+                                )
+                            )
+                        )
+                    ) {
+                        appendHighlightedTextOnly(label, highlightQuery)
+                    }
+                }
+            }
+            tok.startsWith("**") && tok.endsWith("**") -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { appendPlainWithInlineTags(tok.drop(2).dropLast(2), codeBg, codeFg, accent, highlightQuery) }
+            tok.startsWith("~~") && tok.endsWith("~~") -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { appendPlainWithInlineTags(tok.drop(2).dropLast(2), codeBg, codeFg, accent, highlightQuery) }
             tok.startsWith("`") && tok.endsWith("`") -> withStyle(SpanStyle(background = codeBg, color = codeFg)) { append(" ${tok.drop(1).dropLast(1)} ") }
-            tok.startsWith("*") && tok.endsWith("*") -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendPlainWithInlineTags(tok.drop(1).dropLast(1), codeBg, codeFg, highlightQuery) }
-            else -> appendPlainWithInlineTags(tok, codeBg, codeFg, highlightQuery)
+            tok.startsWith("*") && tok.endsWith("*") -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendPlainWithInlineTags(tok.drop(1).dropLast(1), codeBg, codeFg, accent, highlightQuery) }
+            else -> appendPlainWithInlineTags(tok, codeBg, codeFg, accent, highlightQuery)
         }
         idx = m.range.last + 1
     }
-    if (idx < raw.length) appendPlainWithInlineTags(raw.substring(idx), codeBg, codeFg, highlightQuery)
+    if (idx < raw.length) appendPlainWithInlineTags(raw.substring(idx), codeBg, codeFg, accent, highlightQuery)
 }

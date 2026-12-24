@@ -105,6 +105,11 @@ object WhimCoreBridge {
             json.decodeFromString(raw)
         }
 
+    suspend fun getNote(id: String): WhimNote = withContext(Dispatchers.IO) {
+        val raw = Mobile.getNote(id)
+        json.decodeFromString(raw)
+    }
+
     suspend fun getStats(days: Int = 90): WhimStats = withContext(Dispatchers.IO) {
         val raw = Mobile.getStats(days.toLong())
         json.decodeFromString(raw)

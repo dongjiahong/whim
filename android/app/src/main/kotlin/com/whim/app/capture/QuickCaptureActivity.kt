@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -65,13 +66,21 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.whim.app.core.WhimAttachment
 import com.whim.app.core.WhimCoreBridge
+import com.whim.app.core.WhimListFilter
+import com.whim.app.core.WhimNote
 import com.whim.app.core.WhimTagNode
 import com.whim.app.sync.SyncWorker
+import com.whim.app.ui.NoteMentionSuggestionPanel
+import com.whim.app.ui.extractActiveMentionQuery
+import com.whim.app.ui.insertMentionTrigger
+import com.whim.app.ui.replaceActiveMentionWithLink
 import com.whim.app.ui.theme.WhimTheme
 import com.whim.app.ui.theme.WhimThemeProvider
 import kotlinx.coroutines.launch
@@ -86,6 +95,7 @@ class QuickCaptureActivity : ComponentActivity() {
         const val EXTRA_EDIT_NOTE_ID = "edit_note_id"
         const val EXTRA_EDIT_CONTENT = "edit_content"
         const val EXTRA_EDIT_ATTACHMENTS_JSON = "edit_attachments_json"
+        const val EXTRA_EDIT_TITLE = "edit_title"
         private const val DRAFT_PREFS = "whim_capture_draft"
         private const val KEY_DRAFT_TEXT = "draft_text"
         private const val KEY_DRAFT_ATTACHMENTS = "draft_attachments"
@@ -98,6 +108,7 @@ class QuickCaptureActivity : ComponentActivity() {
         val editNoteId = intent?.getStringExtra(EXTRA_EDIT_NOTE_ID)
         val editContent = intent?.getStringExtra(EXTRA_EDIT_CONTENT)
         val editAttachmentsJson = intent?.getStringExtra(EXTRA_EDIT_ATTACHMENTS_JSON)
+        val editTitle = intent?.getStringExtra(EXTRA_EDIT_TITLE)
 
         val sharedText = editContent ?: if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
@@ -130,6 +141,7 @@ class QuickCaptureActivity : ComponentActivity() {
             WhimThemeProvider(darkTheme = useDark) {
                 FlomoQuickCaptureSheet(
                     editNoteId = editNoteId,
+                    editTitle = editTitle,
                     initialText = sharedText,
                     initialAttachments = initialAttachments,
                     initialImageUri = sharedImageUri,
@@ -146,11 +158,13 @@ class QuickCaptureActivity : ComponentActivity() {
 }
 
 private val quickTagVisualRegex = Regex("(^|[\\s(\\[{（【「『，。、；：！？,.;:!?])(#[^\\s#,.;:!?，。、；：！？)\\]}）】」』]+)")
+private val quickWhimLinkVisualRegex = Regex("\\[([^\\]]+)\\]\\((whim://note/[^)]+)\\)")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FlomoQuickCaptureSheet(
     editNoteId: String? = null,
+    editTitle: String? = null,
     initialText: String = "",
     initialAttachments: List<WhimAttachment> = emptyList(),
     initialImageUri: Uri? = null,
@@ -182,6 +196,8 @@ fun FlomoQuickCaptureSheet(
     val attachments = remember { mutableStateListOf<WhimAttachment>().apply { addAll(startAtts) } }
     var draftRestoredBanner by remember { mutableStateOf(restoredDraft != null) }
     var allTags by remember { mutableStateOf<List<String>>(emptyList()) }
+    var mentionSuggestions by remember { mutableStateOf<List<WhimNote>>(emptyList()) }
+    var mentionDismissedKey by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
 
     val text = textValue.text
@@ -270,6 +286,24 @@ fun FlomoQuickCaptureSheet(
         else allTags.filter { activeTagQuery.isEmpty() || it.contains(activeTagQuery, ignoreCase = true) }.take(6)
     }
 
+    val activeMentionQuery = remember(textValue) { extractActiveMentionQuery(textValue) }
+    val showMentionPanel = activeMentionQuery != null && mentionDismissedKey != activeMentionQuery
+
+    LaunchedEffect(activeMentionQuery, editNoteId) {
+        val q = activeMentionQuery
+        if (q == null) {
+            mentionSuggestions = emptyList()
+            mentionDismissedKey = null
+        } else {
+            val page = runCatching {
+                WhimCoreBridge.listNotesPage(WhimListFilter(query = q, limit = 8))
+            }.getOrNull()
+            mentionSuggestions = page?.notes
+                ?.filter { it.id != editNoteId && !it.deleted }
+                ?: emptyList()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -305,7 +339,11 @@ fun FlomoQuickCaptureSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(text = if (editNoteId != null) "编辑笔记" else "新建", style = t.section, color = c.textPrimary)
+                    Text(
+                        text = editTitle ?: if (editNoteId != null) "编辑笔记" else "新建",
+                        style = t.section,
+                        color = c.textPrimary
+                    )
                     if (draftRestoredBanner && editNoteId == null) {
                         Row(
                             modifier = Modifier
@@ -336,7 +374,7 @@ fun FlomoQuickCaptureSheet(
 
             Spacer(Modifier.height(12.dp))
 
-            val tagVisual = remember(c.tagText, c.tagBg) {
+            val tagVisual = remember(c.tagText, c.tagBg, c.accent, c.textMuted) {
                 androidx.compose.ui.text.input.VisualTransformation { input ->
                     val styled = androidx.compose.ui.text.buildAnnotatedString {
                         append(input.text)
@@ -351,12 +389,46 @@ fun FlomoQuickCaptureSheet(
                                 end = g.range.last + 1
                             )
                         }
+                        quickWhimLinkVisualRegex.findAll(input.text).forEach { m ->
+                            val labelGroup = m.groups[1] ?: return@forEach
+                            val urlGroup = m.groups[2] ?: return@forEach
+                            addStyle(
+                                androidx.compose.ui.text.SpanStyle(
+                                    color = c.accent,
+                                    background = c.accent.copy(alpha = 0.14f),
+                                    fontWeight = FontWeight.Medium,
+                                    textDecoration = TextDecoration.Underline
+                                ),
+                                start = labelGroup.range.first,
+                                end = labelGroup.range.last + 1
+                            )
+                            addStyle(
+                                androidx.compose.ui.text.SpanStyle(
+                                    color = c.textMuted.copy(alpha = 0.7f)
+                                ),
+                                start = urlGroup.range.first - 1,
+                                end = urlGroup.range.last + 2
+                            )
+                        }
                     }
                     androidx.compose.ui.text.input.TransformedText(
                         styled,
                         androidx.compose.ui.text.input.OffsetMapping.Identity
                     )
                 }
+            }
+
+            if (showMentionPanel && activeMentionQuery != null) {
+                NoteMentionSuggestionPanel(
+                    query = activeMentionQuery,
+                    suggestions = mentionSuggestions,
+                    onSelect = { note ->
+                        textValue = replaceActiveMentionWithLink(textValue, note)
+                        mentionDismissedKey = null
+                    },
+                    onDismiss = { mentionDismissedKey = activeMentionQuery }
+                )
+                Spacer(Modifier.height(8.dp))
             }
 
             BasicTextField(
@@ -443,20 +515,24 @@ fun FlomoQuickCaptureSheet(
 
             Spacer(Modifier.height(12.dp))
 
-            // Bottom toolbar: # | image | paste | divider | bullet | number | task ... sage-green Send button
+            // Bottom toolbar: # | @ | image | paste | divider | bullet | number | task ... sage-green Send button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ToolbarIcon(Icons.Rounded.Tag, "标签") {
                         val cur = textValue.selection.min.coerceIn(0, textValue.text.length)
                         val needSpace = cur > 0 && !textValue.text[cur - 1].isWhitespace()
                         insertAtCursor(if (needSpace) " #" else "#")
+                    }
+                    ToolbarIcon(Icons.Rounded.AlternateEmail, "引用笔记") {
+                        mentionDismissedKey = null
+                        textValue = insertMentionTrigger(textValue)
                     }
                     ToolbarIcon(Icons.Rounded.Image, "选图") {
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
